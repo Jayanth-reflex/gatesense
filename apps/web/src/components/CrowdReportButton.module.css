@@ -1,0 +1,71 @@
+.card {
+  padding-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.card .card-label {
+  margin: 0;
+}
+
+.primary,
+.secondary {
+  width: 100%;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  transition:
+    transform 0.06s ease,
+    filter 0.15s ease,
+    opacity 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Big thumb-reach primary action. */
+.primary {
+  min-height: 64px;
+  font-size: 1.2rem;
+  color: #fff;
+  background: linear-gradient(180deg, #f8556b 0%, #e11d48 100%);
+  box-shadow: 0 8px 20px -8px rgba(225, 29, 72, 0.6);
+}
+
+.secondary {
+  min-height: 46px;
+  font-size: 0.95rem;
+  color: var(--open);
+  background: var(--open-bg);
+  border: 1px solid color-mix(in srgb, var(--open) 32%, transparent);
+}
+
+.primary:active:not(:disabled),
+.secondary:active:not(:disabled) {
+  transform: translateY(1px) scale(0.995);
+}
+
+.primary:disabled,
+.secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.status {
+  min-height: 1.2em;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.error {
+  color: var(--closed);
+  font-weight: 600;
+}

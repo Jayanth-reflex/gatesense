@@ -1,0 +1,39 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  cursor: help;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.badge[data-level="HIGH"] {
+  color: var(--open);
+  background: var(--open-bg);
+  border-color: color-mix(in srgb, var(--open) 35%, transparent);
+}
+
+.badge[data-level="MEDIUM"] {
+  color: var(--amber);
+  background: var(--amber-bg);
+  border-color: color-mix(in srgb, var(--amber) 35%, transparent);
+}
+
+.badge[data-level="LOW"] {
+  color: var(--text-muted);
+  background: transparent;
+  border-color: var(--border-strong);
+}
