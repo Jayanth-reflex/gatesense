@@ -24,7 +24,7 @@ export interface GateStatusCardProps {
 export function GateStatusCard({ status, loading }: GateStatusCardProps) {
   if (!status) {
     return (
-      <section className={`card ${styles.card}`} data-state="UNKNOWN" aria-busy="true">
+      <section className={`card ${styles.card}`} data-state="UNKNOWN" aria-busy={loading}>
         <p className="card-label">Gate right now</p>
         <div className={styles.state}>{loading ? "…" : "UNKNOWN"}</div>
         <p className="muted">{loading ? "Checking the gate…" : "No data available."}</p>

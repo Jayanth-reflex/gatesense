@@ -30,4 +30,10 @@ describe("NextClosureCard", () => {
     render(<NextClosureCard window={null} />);
     expect(screen.getByText(/No closures expected/i)).toBeInTheDocument();
   });
+
+  it("never claims an all-clear when closure data could not be loaded", () => {
+    render(<NextClosureCard window={null} unavailable />);
+    expect(screen.queryByText(/No closures expected/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/available right now/i)).toBeInTheDocument();
+  });
 });

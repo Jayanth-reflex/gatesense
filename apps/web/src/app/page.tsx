@@ -44,7 +44,11 @@ export default function Home() {
       )}
 
       <GateStatusCard status={status} loading={!status && !error} />
-      <NextClosureCard window={nextClosure} />
+      <NextClosureCard
+        window={nextClosure}
+        loading={closures === null && !error}
+        unavailable={closures === null && error}
+      />
       <UsualPatternCard patterns={patterns} />
 
       <CrowdReportButton />

@@ -49,7 +49,9 @@ export function UsualPatternCard({ patterns }: UsualPatternCardProps) {
         <PatternSummary pattern={pattern} />
       ) : (
         <p className={styles.learning}>
-          Learning the pattern for this hour — need more sensor data.
+          {patterns
+            ? "Learning the pattern for this hour — need more sensor data."
+            : "Pattern history isn’t available right now."}
           {pattern != null && (
             <span className="faint"> ({pattern.sample_n} seen so far)</span>
           )}

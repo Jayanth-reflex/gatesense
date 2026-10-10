@@ -8,9 +8,13 @@ import styles from "./NextClosureCard.module.css";
 
 export interface NextClosureCardProps {
   window: ClosureWindow | null;
+  /** Closure data has not arrived yet. */
+  loading?: boolean;
+  /** Closure data could not be loaded; absence of a window means nothing. */
+  unavailable?: boolean;
 }
 
-export function NextClosureCard({ window: w }: NextClosureCardProps) {
+export function NextClosureCard({ window: w, loading, unavailable }: NextClosureCardProps) {
   const [now, setNow] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -22,7 +26,13 @@ export function NextClosureCard({ window: w }: NextClosureCardProps) {
     return (
       <section className={`card ${styles.card}`}>
         <p className="card-label">Next closure</p>
-        <p className={styles.none}>No closures expected in the next couple of hours.</p>
+        <p className={styles.none}>
+          {loading
+            ? "Checking upcoming trains…"
+            : unavailable
+              ? "Closure times aren’t available right now."
+              : "No closures expected in the next couple of hours."}
+        </p>
       </section>
     );
   }

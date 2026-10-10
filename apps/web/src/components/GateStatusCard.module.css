@@ -41,6 +41,9 @@
 .card[data-state="OPEN"] .state {
   color: var(--open);
 }
+.card[data-state="UNKNOWN"] .state {
+  font-size: clamp(2.4rem, 13vw, 4rem);
+}
 .card[data-state="CLOSED"] .state {
   color: var(--closed);
 }
