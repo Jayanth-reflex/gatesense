@@ -1,0 +1,204 @@
+"""Web server. Run with: uvicorn tracker.main:app"""
+
+import asyncio
+import hashlib
+import logging
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import alerts, gate
+from .feed import IST, RailRadar
+from .store import Store
+
+log = logging.getLogger(__name__)
+STATION = os.environ.get("STATION", "BMO")
+DATA = Path(os.environ.get("DATA_DIR", "data"))
+FEED_INTERVAL_S = int(os.environ.get("FEED_INTERVAL_S", "300"))
+FEED_MONTHLY_LIMIT = int(os.environ.get("FEED_MONTHLY_LIMIT", "500"))
+CONTACT = os.environ.get("PUSH_CONTACT", "mailto:admin@example.com")
+REPORT_EVERY_S = 60
+AHEAD_S = 8 * 3600
+
+
+def now_s() -> int:
+    return int(time.time())
+
+
+class App:
+    def __init__(self, store: Store, feed: RailRadar | None):
+        self.store, self.feed, self.lock = store, feed, asyncio.Lock()
+
+    async def refresh(self) -> None:
+        """Fetch trains if due. Called only when someone is looking or has alerts on, to save requests."""
+        if not self.feed:
+            return
+        async with self.lock:
+            now = now_s()
+            if now - int(self.store.get("tried_at")) < FEED_INTERVAL_S:
+                return
+            self.store.set("tried_at", now)
+            today = datetime.fromtimestamp(now, IST).date().isoformat()
+            try:
+                if self.store.get("timetable_day") != today and self._spend(now):
+                    self.store.save_timetable(await self.feed.timetable(STATION))
+                    self.store.set("timetable_day", today)
+                if self._spend(now):
+                    self.store.save_board(await self.feed.board(STATION), now)
+                    self.store.set("board_at", now)
+            except (httpx.HTTPError, KeyError, ValueError) as e:
+                log.warning("train feed failed: %r", e)
+
+    def _spend(self, now: int) -> bool:
+        key = "requests:" + datetime.fromtimestamp(now, IST).strftime("%Y-%m")
+        used = int(self.store.get(key))
+        if used >= FEED_MONTHLY_LIMIT:
+            log.warning("monthly train feed limit reached")
+            return False
+        self.store.set(key, used + 1)
+        return True
+
+    def closures(self, now: int) -> list[gate.Closure]:
+        return gate.forecast(self.store.trains(now - 3600, now + AHEAD_S, now), *self.store.timings())
+
+    async def alert_loop(self, key) -> None:
+        while True:
+            try:
+                now = now_s()
+                subs = self.store.subscriptions()
+                if any(s["waiting_since"] or alerts.in_hours(s, now) for s in subs):
+                    await self.refresh()
+                    await alerts.send_due(self.store, key, CONTACT, now, self.closures(now))
+            except Exception:
+                log.exception("alert round failed")  # one bad round must not stop all later alerts
+            await asyncio.sleep(30)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    DATA.mkdir(parents=True, exist_ok=True)
+    key = alerts.load_key(DATA / "push_key.pem")
+    api_key = os.environ.get("RAILRADAR_KEY")
+    if not api_key:
+        log.warning("RAILRADAR_KEY is not set: no train data, reports only")
+    store = Store(str(DATA / "tracker.db"))
+    if store.get("salt", "") == "":
+        store.set("salt", secrets.token_hex(16))
+    app.state.push_key = alerts.public_key(key)
+    app.state.core = App(store, RailRadar(api_key) if api_key else None)
+    task = asyncio.create_task(app.state.core.alert_loop(key))
+    yield
+    task.cancel()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.get("/api/state")
+async def state():
+    core: App = app.state.core
+    await core.refresh()
+    now, store = now_s(), core.store
+    closures = core.closures(now)
+    ok = store.feed_ok(now)
+    return {
+        "now": now,
+        "feed": {"ok": ok, "updated": int(store.get("board_at"))},
+        "status": gate.status(now, store.reports_since(now - gate.REPORT_TTL_S), closures, ok),
+        "closures": [{
+            "shut": c.shut, "open": c.open, "spread": c.spread, "live": c.live,
+            "trains": [t.name for t in c.trains],
+        } for c in closures if c.open > now],
+        "trains": [{
+            "number": t.number, "name": t.name, "sched": t.sched, "dep": t.dep, "live": t.live,
+            "delay": t.delay_min, "usual": t.usual_delay_min,
+        } for t in store.trains(now, now + AHEAD_S, now)],
+        "accuracy": store.accuracy(now),
+        "push_key": app.state.push_key,
+    }
+
+
+@app.get("/api/pattern")
+async def pattern(day: int):
+    """Closures by hour on the next such weekday (0 is Monday), from the timetable alone."""
+    if not 0 <= day <= 6:
+        raise HTTPException(422)
+    store, now = app.state.core.store, now_s()
+    date = datetime.fromtimestamp(now, IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    date += timedelta(days=(day - date.weekday()) % 7)
+    start = int(date.timestamp())
+    closures = gate.forecast(store.timetable_trains(start - 3600, start + 90000), *store.timings())
+    unscheduled = store.unscheduled_by_hour(now)
+    hours = []
+    for h in range(24):
+        a, b = start + h * 3600, start + (h + 1) * 3600
+        shut_s = sum(max(0, min(c.open, b) - max(c.shut, a)) for c in closures)
+        hours.append({"closures": sum(a <= c.shut < b for c in closures),
+                      "minutes": round(shut_s / 60), "unscheduled_days": unscheduled.get(h, 0)})
+    return {"hours": hours}
+
+
+class ReportIn(BaseModel):
+    kind: Literal["shut", "open", "just_shut", "just_opened"]
+
+
+@app.post("/api/report", status_code=204)
+async def report(body: ReportIn, request: Request, response: Response):
+    core: App = app.state.core
+    now, store = now_s(), core.store
+    device = request.cookies.get("device") or secrets.token_hex(16)
+    # Addresses are kept only as a salted hash, to count different people.
+    ip = hashlib.sha256((store.get("salt") + request.client.host).encode()).hexdigest()[:16]
+    if any(r.device == device or r.ip == ip for r in store.reports_since(now - REPORT_EVERY_S + 1)):
+        raise HTTPException(429)
+    judged = gate.judge(now, body.kind, core.closures(now))
+    if not store.feed_ok(now):  # without train data nothing can be called unscheduled or scored
+        judged = dict.fromkeys(judged)
+    store.add_report(gate.Report(now, body.kind, device, ip), judged)
+    response.set_cookie("device", device, max_age=31536000, httponly=True, samesite="lax")
+
+
+class Keys(BaseModel):
+    p256dh: str = Field(max_length=200)
+    auth: str = Field(max_length=100)
+
+
+class SubscriptionIn(BaseModel):
+    endpoint: str = Field(max_length=1000)
+    keys: Keys
+    lang: Literal["en", "te", "hi"]
+    days: str = Field(pattern=r"^[0-6]{0,7}$")
+    from_min: int = Field(ge=0, le=1440)
+    to_min: int = Field(ge=0, le=1440)
+    wait: bool = False
+
+
+@app.post("/api/subscribe", status_code=204)
+async def subscribe(s: SubscriptionIn):
+    if not alerts.allowed_endpoint(s.endpoint):
+        raise HTTPException(422)
+    app.state.core.store.subscribe({
+        "endpoint": s.endpoint, "p256dh": s.keys.p256dh, "auth": s.keys.auth, "lang": s.lang,
+        "days": s.days, "from_min": s.from_min, "to_min": s.to_min,
+        "waiting_since": now_s() if s.wait else None})
+
+
+class EndpointIn(BaseModel):
+    endpoint: str
+
+
+@app.post("/api/unsubscribe", status_code=204)
+async def unsubscribe(s: EndpointIn):
+    app.state.core.store.unsubscribe(s.endpoint)
+
+
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

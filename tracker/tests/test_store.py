@@ -1,0 +1,83 @@
+from datetime import datetime
+
+import pytest
+
+from tracker.feed import IST, parse_board, parse_timetable
+from tracker.gate import Report
+from tracker.store import Store
+
+NOON = int(datetime(2026, 12, 23, 12, tzinfo=IST).timestamp())  # a Wednesday
+
+
+@pytest.fixture
+def store():
+    return Store(":memory:")
+
+
+def board_item(number, expected, delay=0, kind="upcoming"):
+    return {"train": {"number": number, "name": "T" + number},
+            "live": {"type": kind, "expectedArrivalTime": expected, "expectedDepartureTime": expected,
+                     "delayMinutes": delay}}
+
+
+def timetable_item(number, arr, dep, days, day=1):
+    return {"train": {"number": number, "name": "T" + number, "runDays": days},
+            "stop": {"arrival": arr, "departure": dep, "arrivalDay": day, "departureDay": day}}
+
+
+def test_timetable_days_shift_for_overnight_trains():
+    rows = parse_timetable({"trains": [timetable_item("1", "04:38", "04:40", ["tue", "sun"], day=2)]})
+    assert rows[0]["days"] == "02"  # leaves Tue and Sun, passes Bolarum Wed and Mon
+
+
+def test_live_time_replaces_timetable_and_is_not_doubled(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    (t,) = store.trains(NOON, NOON + 7200, NOON)
+    assert not t.live and t.dep == NOON + 3660
+    # Two polls whose rounded delays disagree by a minute are still one train.
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T13:21:00+05:30", 20)]}), NOON)
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T13:23:00+05:30", 21)]}), NOON)
+    (t,) = store.trains(NOON, NOON + 7200, NOON)
+    assert t.live and t.delay_min == 21 and t.dep == NOON + 4980
+
+
+def test_cancelled_train_is_removed(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T13:01:00+05:30", 0, "cancelled")]}), NOON)
+    assert store.trains(NOON, NOON + 7200, NOON) == []
+
+
+def test_usual_delay_fills_in_without_live_data(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    for d in range(18, 23):
+        store.save_board(parse_board({"trains": [board_item("1", f"2026-12-{d}T13:16:00+05:30", 15)]}), NOON)
+    (t,) = store.trains(NOON, NOON + 7200, NOON)
+    assert not t.live and t.usual_delay_min == 15 and t.dep == NOON + 3660 + 900
+    # The board listing it without live data must not lose or double the usual delay.
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T13:01:00+05:30", 0, "scheduled")]}), NOON)
+    (t,) = store.trains(NOON, NOON + 7200, NOON)
+    assert not t.live and t.dep == NOON + 3660 + 900
+
+
+def test_stale_feed_is_not_ok(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    assert not store.feed_ok(NOON)
+    store.set("board_at", NOON)
+    assert store.feed_ok(NOON) and not store.feed_ok(NOON + 901)
+
+
+def test_timing_is_learned_after_ten_live_samples(store):
+    judged = {"error_s": -60, "sample_s": 240, "live": True, "unscheduled": False}
+    for i in range(9):
+        store.add_report(Report(NOON + i, "just_shut", "a", "a"), judged)
+    assert store.timings() == (180, 120)
+    store.add_report(Report(NOON + 9, "just_shut", "a", "a"), judged)
+    assert store.timings() == (240, 120)
+    assert store.accuracy(NOON + 10) == {"taps": 10, "close": 10}
+
+
+def test_unscheduled_counts_days_not_reports(store):
+    judged = {"error_s": None, "sample_s": None, "live": None, "unscheduled": True}
+    for at in (NOON, NOON + 60, NOON + 86400):
+        store.add_report(Report(at, "shut", "a", "a"), judged)
+    assert store.unscheduled_by_hour(NOON + 90000) == {12: 2}

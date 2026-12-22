@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bolarum gate</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#10312b">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div><h1 data-t="title"></h1><p data-t="place"></p></div>
+  <select id="lang" aria-label="Language">
+    <option value="en">English</option><option value="te">తెలుగు</option><option value="hi">हिन्दी</option>
+  </select>
+</header>
+<main>
+  <section id="status" data-state="not_sure" aria-live="polite">
+    <p id="headline"></p>
+    <p id="basis"></p>
+    <p id="next"></p>
+  </section>
+
+  <section>
+    <h2 data-t="tell"></h2>
+    <div class="reports">
+      <button data-kind="just_shut" data-t="just_shut"></button>
+      <button data-kind="just_opened" data-t="just_opened"></button>
+      <button data-kind="shut" data-t="is_shut"></button>
+      <button data-kind="open" data-t="is_open"></button>
+    </div>
+    <p id="thanks" role="status"></p>
+  </section>
+
+  <section>
+    <h2 data-t="two_hours"></h2>
+    <div id="strip" aria-hidden="true"></div>
+    <div id="ticks" aria-hidden="true"></div>
+    <p id="gaps"></p>
+    <ul id="closures"></ul>
+  </section>
+
+  <section>
+    <h2 data-t="alerts"></h2>
+    <p id="push-off" data-t="push_off" hidden></p>
+    <form id="alerts">
+      <button type="button" id="wait" data-t="wait"></button>
+      <fieldset><legend data-t="days"></legend><div id="days"></div></fieldset>
+      <div class="row">
+        <label><span data-t="from"></span> <input type="time" id="from" value="08:00" required></label>
+        <label><span data-t="to"></span> <input type="time" id="to" value="10:00" required></label>
+      </div>
+      <button type="submit" data-t="save"></button>
+      <button type="button" id="stop" class="quiet" data-t="stop"></button>
+      <p id="alert-note" role="status"></p>
+    </form>
+  </section>
+
+  <section>
+    <h2 data-t="pattern"></h2>
+    <select id="day" aria-label="Day"></select>
+    <ol id="hours"></ol>
+    <p class="note" data-t="pattern_note"></p>
+  </section>
+
+  <section>
+    <h2 data-t="board"></h2>
+    <div class="scroll"><table>
+      <thead><tr><th data-t="train"></th><th data-t="leaves"></th><th data-t="delay"></th><th data-t="usual"></th></tr></thead>
+      <tbody id="trains"></tbody>
+    </table></div>
+  </section>
+
+  <p id="accuracy" class="note"></p>
+  <p class="note"><strong data-t="obey"></strong> <span data-t="disclaimer"></span></p>
+</main>
+<script src="text.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
