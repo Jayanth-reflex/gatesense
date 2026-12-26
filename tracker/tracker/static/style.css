@@ -28,6 +28,7 @@ p { margin: .25rem 0; }
 #status[data-state="no_train_due"] { background: #2b566b; }
 #headline { font-size: 2rem; line-height: 1.2; font-weight: 700; margin: 0 0 .5rem; }
 #next:not(:empty) { margin-top: .75rem; font-weight: 600; }
+#updated:not(:empty) { margin-top: .5rem; font-size: .85rem; }
 
 button, select, input { font: inherit; color: inherit; min-height: 44px; border-radius: 8px;
   border: 1px solid var(--line); background: var(--card); padding: .5rem .75rem; }

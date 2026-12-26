@@ -47,6 +47,7 @@ function drawStatus() {
   const shut = s.state === "shut" || s.state === "likely_shut";
   $("next").textContent = shut && current ? t("until", { t: clock(current.open) })
     : !shut && next && feed.ok ? t("next", { t: clock(next.shut) }) : "";
+  $("updated").textContent = feed.updated ? t("updated", { t: clock(feed.updated) }) : "";
 
   function reported() {
     const who = s.people > 1 ? t("people", { n: s.people }) : t("person");
@@ -106,6 +107,7 @@ async function load() {
     const r = await fetch("api/state");
     if (!r.ok) throw new Error(r.status);
     state = await r.json();
+    $("alert-section").hidden = !state.push_key;
     draw();
   } catch {
     // An old answer must not stay on screen looking current.
@@ -113,7 +115,7 @@ async function load() {
     $("status").dataset.state = "not_sure";
     $("headline").textContent = t("not_sure");
     $("basis").textContent = t("offline");
-    $("next").textContent = "";
+    $("next").textContent = $("updated").textContent = "";
     for (const id of ["strip", "ticks", "closures", "trains"]) $(id).replaceChildren();
     $("gaps").textContent = t("unknown_closures");
   }

@@ -20,22 +20,38 @@ says "Not sure" and shows no trains. It never falls back to made-up data.
 | Variable | Default | Meaning |
 |---|---|---|
 | `RAILRADAR_KEY` | none | Train feed key |
-| `FEED_INTERVAL_S` | 300 | Shortest gap between feed requests |
+| `FEED_INTERVAL_S` | 300, or 600 on Vercel | Shortest gap between feed requests |
 | `FEED_MONTHLY_LIMIT` | 500 | Requests allowed per month. 500 is the free plan; set 30000 for the ₹999 plan |
 | `STATION` | BMO | Station code |
 | `DATA_DIR` | data | Database and push key. Back this up: losing the push key ends every alert subscription |
 | `PUSH_CONTACT` | mailto:admin@example.com | Contact sent to push services. Set your own |
 | `FORWARDED_ALLOW_IPS` | 127.0.0.1 | Address of your reverse proxy. If wrong, all visitors look like one person and share one report limit |
 
-The feed is called only while someone has the page open or has alerts on. The
-free plan covers about 40 hours of that a month at the default interval.
+The feed is called only while someone has the page open or has alerts on.
+Requests are released day by day (about 16 a day on the free plan, unused ones
+carry over within the month), so one busy day cannot use up the month. When they
+run out the page says "Not sure" until the next day. The timetable is read once
+a week.
 
 Run one worker only. Browser alerts need HTTPS (or localhost).
+
+## On Vercel (free Hobby plan)
+
+`vercel.json` and `[tool.vercel]` in `pyproject.toml` set it up. The project needs
+root directory `tracker`, a private Blob store connected to it (this sets
+`BLOB_READ_WRITE_TOKEN`), and `RAILRADAR_KEY` for Production.
+
+- The database is kept as one file in Blob, because there is no disk. The app
+  stops at 1,000 saves a month, since passing 2,000 locks Blob for 30 days.
+- Browser alerts are off and hidden: nothing runs there between visits.
+- To change the RailRadar key: Project Settings, Environment Variables, edit
+  `RAILRADAR_KEY`, then redeploy.
 
 ## How it works
 
 - `gate.py`: forecast and status rules, no I/O. Start here.
 - `feed.py`: RailRadar client.
+- `blob.py`: saves the database to Vercel Blob, for hosting without a disk.
 - `store.py`: SQLite, plus what is learned from past runs and reports.
 - `alerts.py`: browser push.
 - `main.py`: web server. `static/` is the page.

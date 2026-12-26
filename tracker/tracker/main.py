@@ -1,8 +1,10 @@
 """Web server. Run with: uvicorn tracker.main:app"""
 
 import asyncio
+import calendar
 import hashlib
 import logging
+import math
 import os
 import secrets
 import time
@@ -16,17 +18,19 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import alerts, gate
+from . import alerts, blob, gate
 from .feed import IST, RailRadar
 from .store import Store
 
 log = logging.getLogger(__name__)
 STATION = os.environ.get("STATION", "BMO")
 DATA = Path(os.environ.get("DATA_DIR", "data"))
-FEED_INTERVAL_S = int(os.environ.get("FEED_INTERVAL_S", "300"))
+HOSTED = "VERCEL" in os.environ  # no disk, and nothing runs between requests
+FEED_INTERVAL_S = int(os.environ.get("FEED_INTERVAL_S", "600" if HOSTED else "300"))
 FEED_MONTHLY_LIMIT = int(os.environ.get("FEED_MONTHLY_LIMIT", "500"))
 CONTACT = os.environ.get("PUSH_CONTACT", "mailto:admin@example.com")
 REPORT_EVERY_S = 60
+TIMETABLE_DAYS = 7
 AHEAD_S = 8 * 3600
 
 
@@ -35,8 +39,26 @@ def now_s() -> int:
 
 
 class App:
-    def __init__(self, store: Store, feed: RailRadar | None):
-        self.store, self.feed, self.lock = store, feed, asyncio.Lock()
+    def __init__(self, store: Store, feed: RailRadar | None, saved: blob.Blob | None = None):
+        self.store, self.feed, self.saved = store, feed, saved
+        self.lock, self.write_lock = asyncio.Lock(), asyncio.Lock()
+
+    async def write(self, change) -> None:
+        """Apply change() to the database and save it. It runs again if another server saved first."""
+        if not self.saved:
+            return change()
+        async with self.write_lock:
+            for _ in range(3):
+                change()
+                if await self.saved.push(self.store):
+                    return
+                await self.saved.pull(self.store)
+            raise blob.BlobError("could not save, other servers keep saving first")
+
+    async def reload(self) -> None:
+        if self.saved:
+            async with self.write_lock:
+                await self.saved.pull(self.store, blob.RELOAD_S)
 
     async def refresh(self) -> None:
         """Fetch trains if due. Called only when someone is looking or has alerts on, to save requests."""
@@ -46,26 +68,41 @@ class App:
             now = now_s()
             if now - int(self.store.get("tried_at")) < FEED_INTERVAL_S:
                 return
-            self.store.set("tried_at", now)
-            today = datetime.fromtimestamp(now, IST).date().isoformat()
+            left = self._requests_left(now)
+            timetable = board = None
+            used = 0
             try:
-                if self.store.get("timetable_day") != today and self._spend(now):
-                    self.store.save_timetable(await self.feed.timetable(STATION))
-                    self.store.set("timetable_day", today)
-                if self._spend(now):
-                    self.store.save_board(await self.feed.board(STATION), now)
-                    self.store.set("board_at", now)
+                if now - int(self.store.get("timetable_at")) > TIMETABLE_DAYS * 86400 and used < left:
+                    used += 1
+                    timetable = await self.feed.timetable(STATION)
+                if used < left:
+                    used += 1
+                    board = await self.feed.board(STATION)
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 log.warning("train feed failed: %r", e)
 
-    def _spend(self, now: int) -> bool:
-        key = "requests:" + datetime.fromtimestamp(now, IST).strftime("%Y-%m")
-        used = int(self.store.get(key))
-        if used >= FEED_MONTHLY_LIMIT:
-            log.warning("monthly train feed limit reached")
-            return False
-        self.store.set(key, used + 1)
-        return True
+            def save():
+                self.store.set("tried_at", now)
+                key = self._month(now)
+                self.store.set(key, int(self.store.get(key)) + used)
+                if timetable is not None:
+                    self.store.save_timetable(timetable)
+                    self.store.set("timetable_at", now)
+                if board is not None:
+                    self.store.save_board(board, now)
+                    self.store.set("board_at", now)
+
+            if used:
+                await self.write(save)
+
+    def _month(self, now: int) -> str:
+        return "requests:" + datetime.fromtimestamp(now, IST).strftime("%Y-%m")
+
+    def _requests_left(self, now: int) -> int:
+        """Requests are released day by day, so one busy day cannot use up the month."""
+        t = datetime.fromtimestamp(now, IST)
+        released = math.ceil(FEED_MONTHLY_LIMIT * t.day / calendar.monthrange(t.year, t.month)[1])
+        return released - int(self.store.get(self._month(now)))
 
     def closures(self, now: int) -> list[gate.Closure]:
         return gate.forecast(self.store.trains(now - 3600, now + AHEAD_S, now), *self.store.timings())
@@ -85,16 +122,19 @@ class App:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    DATA.mkdir(parents=True, exist_ok=True)
-    key = alerts.load_key(DATA / "push_key.pem")
     api_key = os.environ.get("RAILRADAR_KEY")
     if not api_key:
         log.warning("RAILRADAR_KEY is not set: no train data, reports only")
-    store = Store(str(DATA / "tracker.db"))
-    if store.get("salt", "") == "":
-        store.set("salt", secrets.token_hex(16))
+    feed = RailRadar(api_key) if api_key else None
+    if HOSTED:
+        app.state.push_key = None  # alerts need a server that keeps running
+        app.state.core = App(Store(":memory:"), feed, blob.from_env())
+        yield
+        return
+    DATA.mkdir(parents=True, exist_ok=True)
+    key = alerts.load_key(DATA / "push_key.pem")
     app.state.push_key = alerts.public_key(key)
-    app.state.core = App(store, RailRadar(api_key) if api_key else None)
+    app.state.core = App(Store(str(DATA / "tracker.db")), feed)
     task = asyncio.create_task(app.state.core.alert_loop(key))
     yield
     task.cancel()
@@ -106,7 +146,11 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 @app.get("/api/state")
 async def state():
     core: App = app.state.core
-    await core.refresh()
+    try:
+        await core.reload()
+        await core.refresh()
+    except blob.BlobError as e:
+        log.warning("storage failed: %s", e)
     now, store = now_s(), core.store
     closures = core.closures(now)
     ok = store.feed_ok(now)
@@ -156,14 +200,27 @@ async def report(body: ReportIn, request: Request, response: Response):
     core: App = app.state.core
     now, store = now_s(), core.store
     device = request.cookies.get("device") or secrets.token_hex(16)
-    # Addresses are kept only as a salted hash, to count different people.
-    ip = hashlib.sha256((store.get("salt") + request.client.host).encode()).hexdigest()[:16]
-    if any(r.device == device or r.ip == ip for r in store.reports_since(now - REPORT_EVERY_S + 1)):
-        raise HTTPException(429)
-    judged = gate.judge(now, body.kind, core.closures(now))
-    if not store.feed_ok(now):  # without train data nothing can be called unscheduled or scored
-        judged = dict.fromkeys(judged)
-    store.add_report(gate.Report(now, body.kind, device, ip), judged)
+    # Vercel sets x-real-ip itself. Anywhere else a visitor could forge it.
+    address = request.headers.get("x-real-ip", "") if HOSTED else request.client.host
+
+    def save():
+        if store.get("salt", "") == "":
+            store.set("salt", secrets.token_hex(16))
+        # Addresses are kept only as a salted hash, to count different people.
+        ip = hashlib.sha256((store.get("salt") + address).encode()).hexdigest()[:16]
+        if any(r.device == device or r.ip == ip for r in store.reports_since(now - REPORT_EVERY_S + 1)):
+            raise HTTPException(429)
+        judged = gate.judge(now, body.kind, core.closures(now))
+        if not store.feed_ok(now):  # without train data nothing can be called unscheduled or scored
+            judged = dict.fromkeys(judged)
+        store.add_report(gate.Report(now, body.kind, device, ip), judged)
+
+    try:
+        await core.reload()
+        await core.write(save)
+    except blob.BlobError as e:
+        log.warning("report not saved: %s", e)
+        raise HTTPException(503) from e
     response.set_cookie("device", device, max_age=31536000, httponly=True, samesite="lax")
 
 
@@ -184,6 +241,8 @@ class SubscriptionIn(BaseModel):
 
 @app.post("/api/subscribe", status_code=204)
 async def subscribe(s: SubscriptionIn):
+    if not app.state.push_key:
+        raise HTTPException(404)
     if not alerts.allowed_endpoint(s.endpoint):
         raise HTTPException(422)
     app.state.core.store.subscribe({

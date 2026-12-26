@@ -35,6 +35,12 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
 
+    def dump(self) -> bytes:
+        return self.db.serialize()
+
+    def load(self, data: bytes) -> None:
+        self.db.deserialize(data)
+
     # meta
     def get(self, key: str, default: str = "0") -> str:
         row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
