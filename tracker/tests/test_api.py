@@ -68,3 +68,13 @@ def test_pattern_and_subscribe_validation(client):
             "lang": "en", "days": "01", "from_min": 0, "to_min": 60}
     assert client.post("/api/subscribe", json=body).status_code == 422
     assert client.post("/api/subscribe", json=body | {"endpoint": "https://fcm.googleapis.com/x"}).status_code == 204
+
+
+def test_requests_are_released_day_by_day(client, monkeypatch):
+    core = main.app.state.core
+    first = int(datetime(2026, 12, 1, 9, tzinfo=IST).timestamp())
+    assert core._requests_left(first) == 17
+    core.store.set("requests:2026-12", 17)
+    assert core._requests_left(first) == 0
+    assert core._requests_left(first + 86400) == 16
+    assert core._requests_left(first + 30 * 86400) == 483
