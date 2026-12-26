@@ -1,0 +1,60 @@
+from tracker.gate import Report, Train, forecast, judge, status
+
+T = 1_800_000_000
+
+
+def train(at, live=True, number="1", halt=60):
+    return Train(number, "Train " + number, at, at, at + halt, live)
+
+
+def rep(ago, kind, who="a"):
+    return Report(T - ago, kind, who, who)
+
+
+def test_no_data_is_never_open():
+    assert status(T, [], [], feed_ok=False)["state"] == "not_sure"
+    assert status(T, [], [], feed_ok=True)["state"] == "no_train_due"
+
+
+def test_train_times_alone_never_say_open():
+    closures = forecast([train(T + 600)])
+    states = {status(T + s, [], closures, ok)["state"] for s in range(-3600, 3600, 30) for ok in (True, False)}
+    assert states == {"likely_shut", "no_train_due", "not_sure"}
+
+
+def test_one_shut_report_is_enough_but_open_needs_two_people():
+    assert status(T, [rep(60, "shut")], [], True)["state"] == "shut"
+    assert status(T, [rep(60, "open")], [], True)["state"] == "no_train_due"
+    assert status(T, [rep(90, "open"), rep(60, "open", "b")], [], True)["state"] == "open"
+    same_address = [Report(T - 90, "open", "a", "x"), Report(T - 60, "open", "b", "x")]
+    assert status(T, same_address, [], True)["state"] == "no_train_due"
+
+
+def test_newest_report_wins_and_old_ones_expire():
+    assert status(T, [rep(120, "open"), rep(90, "open", "b"), rep(30, "shut", "c")], [], True)["state"] == "shut"
+    assert status(T, [rep(601, "shut")], [], True)["state"] == "no_train_due"
+
+
+def test_open_reports_do_not_survive_a_new_closure():
+    opens = [rep(120, "open"), rep(100, "open", "b")]
+    started_after = forecast([train(T + 170)])  # window began 10 s ago
+    assert status(T, opens, started_after, True)["state"] == "likely_shut"
+    started_before = forecast([train(T + 30)])  # window began 150 s ago, people still say open
+    assert status(T, opens, started_before, True)["state"] == "open"
+
+
+def test_close_trains_become_one_closure():
+    joined = forecast([train(T), train(T + 400, live=False, number="2")])
+    assert len(joined) == 1
+    assert (joined[0].shut, joined[0].open, joined[0].live) == (T - 180, T + 580, False)
+    assert len(forecast([train(T), train(T + 1200, number="2")])) == 2
+
+
+def test_reports_are_scored_against_the_forecast():
+    closures = forecast([train(T)])
+    r = judge(T - 240, "just_shut", closures)
+    assert (r["error_s"], r["sample_s"], r["unscheduled"]) == (-60, 240, False)
+    r = judge(T + 200, "just_opened", closures)
+    assert (r["error_s"], r["sample_s"]) == (20, 140)
+    assert judge(T + 5000, "shut", closures)["unscheduled"]
+    assert not judge(T + 5000, "open", closures)["unscheduled"]
