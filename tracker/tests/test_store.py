@@ -59,6 +59,16 @@ def test_usual_delay_fills_in_without_live_data(store):
     assert not t.live and t.dep == NOON + 3660 + 900
 
 
+def test_train_not_started_is_not_live(store):
+    store.save_board(parse_board({"trains": [
+        board_item("1", "2026-12-23T13:01:00+05:30", 0, "not-started"),
+        board_item("2", "2026-12-23T13:30:00+05:30", 52, "not-started")]}), NOON)
+    on_time, late = store.trains(NOON, NOON + 7200, NOON)
+    assert not on_time.live and on_time.delay_min is None
+    assert not late.live and late.delay_min == 52
+    assert store.db.execute("SELECT count(*) FROM runs WHERE live = 1").fetchone()[0] == 0
+
+
 def test_stale_feed_is_not_ok(store):
     store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
     assert not store.feed_ok(NOON)

@@ -42,8 +42,9 @@ Run one worker only. Browser alerts need HTTPS (or localhost).
 
 ## Not yet proven
 
-- RailRadar's live coverage at Bolarum. The client follows its published docs
-  and has not been run against the real service.
+- RailRadar's live coverage at Bolarum across a full day. The client reads the
+  real responses correctly (checked 2026-12-26). Trains that have not left their
+  first station have no live data, so they count as timetable only.
 - The starting guesses: shut 3 minutes before a train arrives, open 2 minutes
   after it leaves. Ten "it just shut" or "it just opened" reports replace each.
 - `runDays` is read as the day a train leaves its first station.

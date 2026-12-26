@@ -84,11 +84,12 @@ class Store:
             seen.setdefault(r["number"], []).append(r["sched"])
             if r["cancelled"]:
                 continue
-            shift = 0 if r["live"] else (late or 0) * 60
+            known = r["live"] or r["delay_min"]  # a train still waiting at its origin can already be late
+            shift = 0 if known else (late or 0) * 60
             out.append(Train(
                 r["number"], r["name"], r["sched"], r["arr"] + shift, r["dep"] + shift,
                 live=bool(r["live"]) and now - r["updated"] <= FRESH_S,
-                delay_min=r["delay_min"] if r["live"] else None, usual_delay_min=late))
+                delay_min=r["delay_min"] if known else None, usual_delay_min=late))
         for row in self.db.execute("SELECT * FROM timetable").fetchall():
             late = usual.get(row["number"])
             shift = (late or 0) * 60
