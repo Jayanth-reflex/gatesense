@@ -50,7 +50,8 @@ def parse_board(data: dict) -> list[dict]:
     for item in data["trains"]:
         train, live = item["train"], item["live"]
         arr = live.get("expectedArrivalTime") or live.get("expectedDepartureTime")
-        dep = live.get("expectedDepartureTime") or live.get("expectedArrivalTime")
+        # After a train leaves, the expected times stay as they were and departedAt is the real one.
+        dep = live.get("departedAt") or live.get("expectedDepartureTime") or live.get("expectedArrivalTime")
         if not arr:
             continue
         kind, delay = live["type"], live.get("delayMinutes") or 0

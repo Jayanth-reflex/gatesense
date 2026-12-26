@@ -69,6 +69,13 @@ def test_train_not_started_is_not_live(store):
     assert store.db.execute("SELECT count(*) FROM runs WHERE live = 1").fetchone()[0] == 0
 
 
+def test_departed_train_uses_its_real_departure():
+    item = board_item("1", "2026-12-23T13:15:00+05:30", 14, "departed")
+    item["live"]["departedAt"] = "2026-12-23T13:17:55+05:30"
+    (row,) = parse_board({"trains": [item]})
+    assert row["dep"] == NOON + 4675 and row["live"]
+
+
 def test_stale_feed_is_not_ok(store):
     store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
     assert not store.feed_ok(NOON)
