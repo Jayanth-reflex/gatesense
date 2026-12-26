@@ -25,12 +25,12 @@ from .store import Store
 log = logging.getLogger(__name__)
 STATION = os.environ.get("STATION", "BMO")
 DATA = Path(os.environ.get("DATA_DIR", "data"))
-FEED_INTERVAL_S = int(os.environ.get("FEED_INTERVAL_S", "300"))
+HOSTED = "VERCEL" in os.environ  # no disk, and nothing runs between requests
+FEED_INTERVAL_S = int(os.environ.get("FEED_INTERVAL_S", "600" if HOSTED else "300"))
 FEED_MONTHLY_LIMIT = int(os.environ.get("FEED_MONTHLY_LIMIT", "500"))
 CONTACT = os.environ.get("PUSH_CONTACT", "mailto:admin@example.com")
 REPORT_EVERY_S = 60
 TIMETABLE_DAYS = 7
-HOSTED = "VERCEL" in os.environ  # no disk, and nothing runs between requests
 AHEAD_S = 8 * 3600
 
 

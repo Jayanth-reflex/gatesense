@@ -20,7 +20,7 @@ says "Not sure" and shows no trains. It never falls back to made-up data.
 | Variable | Default | Meaning |
 |---|---|---|
 | `RAILRADAR_KEY` | none | Train feed key |
-| `FEED_INTERVAL_S` | 300 | Shortest gap between feed requests |
+| `FEED_INTERVAL_S` | 300, or 600 on Vercel | Shortest gap between feed requests |
 | `FEED_MONTHLY_LIMIT` | 500 | Requests allowed per month. 500 is the free plan; set 30000 for the ₹999 plan |
 | `STATION` | BMO | Station code |
 | `DATA_DIR` | data | Database and push key. Back this up: losing the push key ends every alert subscription |
@@ -39,8 +39,7 @@ Run one worker only. Browser alerts need HTTPS (or localhost).
 
 `vercel.json` and `[tool.vercel]` in `pyproject.toml` set it up. The project needs
 root directory `tracker`, a private Blob store connected to it (this sets
-`BLOB_READ_WRITE_TOKEN`), and `RAILRADAR_KEY` and `FEED_INTERVAL_S=600` for
-Production.
+`BLOB_READ_WRITE_TOKEN`), and `RAILRADAR_KEY` for Production.
 
 - The database is kept as one file in Blob, because there is no disk. The app
   stops at 1,000 saves a month, since passing 2,000 locks Blob for 30 days.
