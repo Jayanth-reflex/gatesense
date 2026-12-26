@@ -5,8 +5,9 @@ from dataclasses import dataclass, field
 LEAD_S = 180  # guess: gate shuts this long before the train arrives
 CLEAR_S = 120  # guess: gate opens this long after the train leaves
 MERGE_GAP_S = 120
-SPREAD_LIVE_S = 120
-SPREAD_TIMETABLE_S = 300
+# Real departures on 2026-12-26 were often 9 to 11 minutes off even within the hour, so these are not generous.
+SPREAD_LIVE_S = 300
+SPREAD_TIMETABLE_S = 600
 REPORT_TTL_S = 600
 MATCH_S = 600  # a report this close to a forecast edge is about that closure
 
@@ -59,6 +60,25 @@ def forecast(trains: list[Train], lead_s: int = LEAD_S, clear_s: int = CLEAR_S) 
         else:
             out.append(Closure(shut, open_, t.live, [t]))
     return out
+
+
+def usual_day(closures: list[Closure], start: int) -> dict:
+    """Totals for the day from start: minutes shut per hour, and the longest clear times by day."""
+    end = start + 86400
+    minutes = [round(sum(max(0, min(c.open, a + 3600) - max(c.shut, a)) for c in closures) / 60)
+               for a in range(start, end, 3600)]
+    gaps = []
+    free = start + 6 * 3600
+    for c in closures:
+        until = min(c.shut, start + 22 * 3600)
+        if until > free:
+            gaps.append({"from": free, "to": until})
+        free = max(free, c.open)
+    if free < start + 22 * 3600:
+        gaps.append({"from": free, "to": start + 22 * 3600})
+    gaps = sorted(gaps, key=lambda g: g["from"] - g["to"])[:3]
+    return {"closures": sum(start <= c.shut < end for c in closures), "minutes": minutes,
+            "gaps": sorted(gaps, key=lambda g: g["from"])}
 
 
 def status(now: int, reports: list[Report], closures: list[Closure], feed_ok: bool) -> dict:

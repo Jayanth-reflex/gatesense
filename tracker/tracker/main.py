@@ -3,6 +3,7 @@
 import asyncio
 import calendar
 import hashlib
+import json
 import logging
 import math
 import os
@@ -31,6 +32,9 @@ FEED_MONTHLY_LIMIT = int(os.environ.get("FEED_MONTHLY_LIMIT", "500"))
 CONTACT = os.environ.get("PUSH_CONTACT", "mailto:admin@example.com")
 REPORT_EVERY_S = 60
 TIMETABLE_DAYS = 7
+HISTORY_DAYS = 30
+HISTORY_RESERVE = 30  # past averages use only requests the live board can spare
+SEED = Path(__file__).parent / "seed.json"  # boards of 2026-12-26 and past averages
 AHEAD_S = 8 * 3600
 
 
@@ -69,19 +73,25 @@ class App:
             if now - int(self.store.get("tried_at")) < FEED_INTERVAL_S:
                 return
             left = self._requests_left(now)
-            timetable = board = None
+            timetable = board = past = None
             used = 0
             try:
-                if now - int(self.store.get("timetable_at")) > TIMETABLE_DAYS * 86400 and used < left:
+                old = now - int(self.store.get("timetable_at")) > TIMETABLE_DAYS * 86400
+                if (old or not self.store.all_trains()) and used < left:
                     used += 1
                     timetable = await self.feed.timetable(STATION)
                 if used < left:
                     used += 1
                     board = await self.feed.board(STATION)
+                train = self.store.history_due(now - HISTORY_DAYS * 86400)
+                if train and left - used > HISTORY_RESERVE:
+                    used += 1
+                    past = await self.feed.history(train, STATION)
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 log.warning("train feed failed: %r", e)
 
             def save():
+                self._seed()
                 self.store.set("tried_at", now)
                 key = self._month(now)
                 self.store.set(key, int(self.store.get(key)) + used)
@@ -91,9 +101,22 @@ class App:
                 if board is not None:
                     self.store.save_board(board, now)
                     self.store.set("board_at", now)
+                if past is not None:
+                    self.store.save_history(train["number"], past, now)
 
             if used:
                 await self.write(save)
+
+    def _seed(self) -> None:
+        """Start with the past data collected before the tracker kept its own."""
+        if STATION != "BMO" or self.store.get("seeded") != "0" or not SEED.exists():
+            return
+        seed = json.loads(SEED.read_text())
+        for number, h in seed["history"].items():
+            self.store.save_history(number, h, seed["history_at"])
+        for b in seed["boards"]:
+            self.store.save_board(b["rows"], b["at"])
+        self.store.set("seeded", 1)
 
     def _month(self, now: int) -> str:
         return "requests:" + datetime.fromtimestamp(now, IST).strftime("%Y-%m")
@@ -166,29 +189,31 @@ async def state():
             "number": t.number, "name": t.name, "sched": t.sched, "dep": t.dep, "live": t.live,
             "delay": t.delay_min, "usual": t.usual_delay_min,
         } for t in store.trains(now, now + AHEAD_S, now)],
-        "accuracy": store.accuracy(now),
         "push_key": app.state.push_key,
     }
 
 
-@app.get("/api/pattern")
-async def pattern(day: int):
-    """Closures by hour on the next such weekday (0 is Monday), from the timetable alone."""
-    if not 0 <= day <= 6:
-        raise HTTPException(422)
-    store, now = app.state.core.store, now_s()
-    date = datetime.fromtimestamp(now, IST).replace(hour=0, minute=0, second=0, microsecond=0)
-    date += timedelta(days=(day - date.weekday()) % 7)
-    start = int(date.timestamp())
-    closures = gate.forecast(store.timetable_trains(start - 3600, start + 90000), *store.timings())
-    unscheduled = store.unscheduled_by_hour(now)
-    hours = []
-    for h in range(24):
-        a, b = start + h * 3600, start + (h + 1) * 3600
-        shut_s = sum(max(0, min(c.open, b) - max(c.shut, a)) for c in closures)
-        hours.append({"closures": sum(a <= c.shut < b for c in closures),
-                      "minutes": round(shut_s / 60), "unscheduled_days": unscheduled.get(h, 0)})
-    return {"hours": hours}
+@app.get("/api/insights")
+async def insights(response: Response):
+    """The usual week, every train, and how past forecasts did."""
+    core: App = app.state.core
+    try:
+        await core.reload()
+    except blob.BlobError as e:
+        log.warning("storage failed: %s", e)
+    store, now = core.store, now_s()
+    if store.has_timetable():
+        response.headers["Cache-Control"] = "public, max-age=60, s-maxage=600"
+    today = datetime.fromtimestamp(now, IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    week = []
+    for day in range(7):
+        start = int((today + timedelta(days=(day - today.weekday()) % 7)).timestamp())
+        trains = store.timetable_trains(start - 3600, start + 90000)
+        week.append(gate.usual_day(gate.forecast(trains, *store.timings()), start))
+    return {
+        "week": week, "unscheduled": store.unscheduled_by_hour(now), "trains": store.all_trains(),
+        "past_days": store.past_days(now), "errors": store.forecast_errors(), "accuracy": store.accuracy(now),
+    }
 
 
 class ReportIn(BaseModel):

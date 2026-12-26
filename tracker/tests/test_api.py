@@ -16,18 +16,25 @@ class FakeFeed:
     async def timetable(self, station):
         self.calls += 1
         t = datetime.now(IST) + timedelta(hours=3)
-        return [{"number": "9", "name": "Later", "arr": f"{t:%H:%M}", "dep": f"{t:%H:%M}", "days": "0123456"}]
+        return [{"number": "9", "name": "Later", "arr": f"{t:%H:%M}", "dep": f"{t:%H:%M}", "days": "0123456",
+                 "type": "Suburban", "source": "A", "destination": "B", "halt": True, "day": 1}]
 
     async def board(self, station):
         self.calls += 1
         now = main.now_s()
         return [{"number": "1", "name": "Here", "sched": now, "arr": now, "dep": now + 60,
-                 "delay_min": 0, "live": True, "cancelled": False}]
+                 "delay_min": 0, "live": True, "cancelled": False, "left": False}]
+
+    async def history(self, train, station):
+        self.calls += 1
+        return {"delay": 20, "on_time": 40.0}
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DATA", tmp_path)
+    monkeypatch.setattr(main, "SEED", tmp_path / "none")
+    monkeypatch.setattr(main, "HISTORY_RESERVE", 1000)
     monkeypatch.delenv("RAILRADAR_KEY", raising=False)
     with TestClient(main.app) as c:
         yield c
@@ -59,11 +66,12 @@ def test_report_changes_status_and_is_rate_limited(client):
     assert client.post("/api/report", json={"kind": "open"}).status_code == 429
 
 
-def test_pattern_and_subscribe_validation(client):
+def test_insights_and_subscribe_validation(client):
     main.app.state.core.feed = FakeFeed()
     client.get("/api/state")
-    hours = client.get("/api/pattern?day=0").json()["hours"]
-    assert len(hours) == 24 and sum(h["closures"] for h in hours) == 1
+    s = client.get("/api/insights").json()
+    assert len(s["week"]) == 7 and all(len(d["minutes"]) == 24 for d in s["week"])
+    assert sum(d["closures"] for d in s["week"]) == 7 and s["trains"][0]["source"] == "A"
     body = {"endpoint": "https://10.0.0.1/x", "keys": {"p256dh": "a", "auth": "b"},
             "lang": "en", "days": "01", "from_min": 0, "to_min": 60}
     assert client.post("/api/subscribe", json=body).status_code == 422
@@ -78,3 +86,25 @@ def test_requests_are_released_day_by_day(client, monkeypatch):
     assert core._requests_left(first) == 0
     assert core._requests_left(first + 86400) == 16
     assert core._requests_left(first + 30 * 86400) == 483
+
+
+def test_past_averages_use_only_spare_requests(client, monkeypatch):
+    core = main.app.state.core
+    core.feed = FakeFeed()
+    monkeypatch.setattr(core, "_requests_left", lambda now: 40)
+    monkeypatch.setattr(main, "HISTORY_RESERVE", 39)
+    client.get("/api/state")
+    assert core.feed.calls == 2
+    core.store.set("tried_at", 0)
+    monkeypatch.setattr(main, "HISTORY_RESERVE", 30)
+    client.get("/api/state")
+    assert core.feed.calls == 4
+    assert client.get("/api/insights").json()["trains"][0]["usual"] == 20
+
+
+def test_seed_loads_once_and_never_replaces_newer_runs(client, monkeypatch):
+    monkeypatch.undo()
+    core = main.app.state.core
+    core._seed()
+    assert core.store.get("seeded") == "1" and len(core.store.delays()) > 90
+    assert core.store.forecast_errors()["timetable"]["n"] > 0

@@ -27,6 +27,16 @@ class RailRadar:
     async def board(self, station: str) -> list[dict]:
         return parse_board(await self._get(f"/stations/{station}/live", hours="8", includeIntermediate="true"))
 
+    async def history(self, train: dict, station: str) -> dict:
+        """The past average delay of a train_info row at the station."""
+        try:
+            data = await self._get(f"/trains/{train['number']}/delay")
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 404:
+                raise
+            data = {"route": []}
+        return parse_history(data, station, train["day"], train["dep"])
+
 
 def parse_timetable(data: dict) -> list[dict]:
     rows = []
@@ -41,6 +51,9 @@ def parse_timetable(data: dict) -> list[dict]:
         rows.append({
             "number": train["number"], "name": train["name"], "arr": arr, "dep": dep,
             "days": "".join(str(d) for d in sorted(days)),
+            "type": train.get("type"), "source": (train.get("source") or {}).get("name"),
+            "destination": (train.get("destination") or {}).get("name"),
+            "halt": stop.get("stopType") != "pass-through", "day": shift + 1,
         })
     return rows
 
@@ -61,8 +74,28 @@ def parse_board(data: dict) -> list[dict]:
             "sched": dep_ts - delay * 60, "arr": arr_ts, "dep": dep_ts, "delay_min": delay,
             # "not-started" and "scheduled" trains have no live position yet. A delay of 0 there means unknown.
             "live": kind not in ("not-started", "scheduled", "cancelled"), "cancelled": kind == "cancelled",
+            "left": bool(live.get("departedAt")),
         })
     return rows
+
+
+def parse_history(data: dict, station: str, day: int, dep: str) -> dict:
+    """The history lists only stops. For a train that passes, use the stops just before and after."""
+    route = data["route"]
+    here = _minutes(day, dep)
+    delays = [s["departureDelayMinutes"] for s in route if s["stationCode"] == station]
+    if not delays:
+        before = [s for s in route if s.get("scheduledDeparture")
+                  and _minutes(s["day"], s["scheduledDeparture"]) <= here]
+        after = [s for s in route if s.get("scheduledArrival") and _minutes(s["day"], s["scheduledArrival"]) >= here]
+        delays = [s["departureDelayMinutes"] for s in before[-1:]] + [s["arrivalDelayMinutes"] for s in after[:1]]
+    return {"delay": round(sum(delays) / len(delays)) if delays else None,
+            "on_time": (data.get("summary") or {}).get("punctualityPercentage")}
+
+
+def _minutes(day: int, hhmm: str) -> int:
+    h, m = hhmm.split(":")[:2]
+    return (day - 1) * 1440 + int(h) * 60 + int(m)
 
 
 def _ts(iso: str) -> int:

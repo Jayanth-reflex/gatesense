@@ -27,6 +27,9 @@ says "Not sure" and shows no trains. It never falls back to made-up data.
 | `PUSH_CONTACT` | mailto:admin@example.com | Contact sent to push services. Set your own |
 | `FORWARDED_ALLOW_IPS` | 127.0.0.1 | Address of your reverse proxy. If wrong, all visitors look like one person and share one report limit |
 
+The page has four views: Now, Usual week, All trains and Track record. Its layout
+follows Vercel's [Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines).
+
 The feed is called only while someone has the page open or has alerts on.
 Requests are released day by day (about 16 a day on the free plan, unused ones
 carry over within the month), so one busy day cannot use up the month. When they
@@ -52,11 +55,24 @@ root directory `tracker`, a private Blob store connected to it (this sets
 - `gate.py`: forecast and status rules, no I/O. Start here.
 - `feed.py`: RailRadar client.
 - `blob.py`: saves the database to Vercel Blob, for hosting without a disk.
+- `seed.json`: past average delay of each train and the boards saved on 2026-12-26,
+  loaded once into a new or older database.
 - `store.py`: SQLite, plus what is learned from past runs and reports.
 - `alerts.py`: browser push.
 - `main.py`: web server. `static/` is the page.
 
+## Past data
+
+RailRadar gives each train's past average delay at each stop. The tracker keeps it
+for 30 days and renews it with requests the live board can spare. For a train
+without live data, half of that average is added to the timetable, until five of
+its own runs have been seen. On 2026-12-26 this cut the mean error of 44 trains
+from 36 to 23 minutes. That is one day, so watch "Track record".
+
 ## Not yet proven
+
+- How long the forecast windows should be: 5 minutes either way for live trains and
+  10 for others. Only a few real departures have been compared so far.
 
 - RailRadar's live coverage at Bolarum across a full day. The client reads the
   real responses correctly (checked 2026-12-26). Trains that have not left their
