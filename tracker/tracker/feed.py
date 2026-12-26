@@ -58,8 +58,8 @@ def parse_board(data: dict) -> list[dict]:
         rows.append({
             "number": train["number"], "name": train["name"],
             "sched": dep_ts - delay * 60, "arr": arr_ts, "dep": dep_ts, "delay_min": delay,
-            # "scheduled" means RailRadar has no live data for this run.
-            "live": kind not in ("scheduled", "cancelled"), "cancelled": kind == "cancelled",
+            # "not-started" and "scheduled" trains have no live position yet. A delay of 0 there means unknown.
+            "live": kind not in ("not-started", "scheduled", "cancelled"), "cancelled": kind == "cancelled",
         })
     return rows
 
