@@ -27,7 +27,7 @@ says "Not sure" and shows no trains. It never falls back to made-up data.
 | `PUSH_CONTACT` | mailto:admin@example.com | Contact sent to push services. Set your own |
 | `FORWARDED_ALLOW_IPS` | 127.0.0.1 | Address of your reverse proxy. If wrong, all visitors look like one person and share one report limit |
 
-The page has four views: Now, Usual week, All trains and Track record. Its layout
+The page has four views: Now, Plan, Trains and Analytics. Its layout
 follows Vercel's [Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines).
 
 The feed is called only while someone has the page open or has alerts on.
@@ -46,6 +46,8 @@ root directory `tracker`, a private Blob store connected to it (this sets
 
 - The database is kept as one file in Blob, because there is no disk. The app
   stops at 1,000 saves a month, since passing 2,000 locks Blob for 30 days.
+- Vercel keeps a copy of each answer for 15 seconds (10 minutes for the analytics), so
+  many visitors at once cost about the same as one. Each report is still one save.
 - Browser alerts are off and hidden: nothing runs there between visits.
 - To change the RailRadar key: Project Settings, Environment Variables, edit
   `RAILRADAR_KEY`, then redeploy.

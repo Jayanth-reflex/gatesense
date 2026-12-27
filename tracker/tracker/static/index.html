@@ -6,8 +6,10 @@
 <title>Bolarum gate</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="description" content="When the Bolarum railway gate (LC-250) is likely to shut and open, from live train times.">
 <link rel="preload" href="geist.woff2" as="font" type="font/woff2" crossorigin>
-<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#f5f5f5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -19,30 +21,31 @@
     <option value="en">English</option><option value="te">తెలుగు</option><option value="hi">हिन्दी</option>
   </select>
 </header>
-<nav id="nav">
-  <a href="#now" data-t="nav_now"></a><a href="#week" data-t="nav_week"></a>
-  <a href="#trains" data-t="nav_trains"></a><a href="#record" data-t="nav_record"></a>
+<nav id="nav" data-label="menu">
+  <a href="#now"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span data-t="nav_now"></span></a>
+  <a href="#week"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg><span data-t="nav_week"></span></a>
+  <a href="#trains"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="14" rx="3"/><path d="M6 11h12M8 21l2-4M16 21l-2-4"/></svg><span data-t="nav_trains"></span></a>
+  <a href="#record"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-7M12 20V4M19 20v-10"/></svg><span data-t="nav_record"></span></a>
 </nav>
 <main id="main" tabindex="-1">
 <p id="load-note" role="status"></p>
 
 <div class="view" id="view-now">
   <div class="col">
-    <section id="status" data-state="loading" aria-live="polite">
+    <section id="status" data-state="loading">
       <svg class="gate" viewBox="0 0 120 80" aria-hidden="true">
         <path d="M8 74h104" class="ground"/><path d="M22 74V34" class="post"/>
         <g class="arm"><path d="M22 40h88"/><path d="M40 40h12M64 40h12M88 40h12" class="stripe"/></g>
         <circle cx="22" cy="40" r="6" class="post-top"/>
       </svg>
-      <p id="headline"></p>
+      <h2 id="headline" aria-live="polite"></h2>
       <p id="next"></p>
       <p id="basis"></p>
-      <p id="updated"></p>
     </section>
 
     <section>
       <h2 id="plan-title" data-t="plan"></h2>
-      <div class="chips" id="plan" role="radiogroup" aria-labelledby="plan-title"></div>
+      <div class="choices" id="plan" role="radiogroup" aria-labelledby="plan-title"></div>
       <div id="verdict" aria-live="polite"><strong></strong><p></p></div>
     </section>
 
@@ -65,7 +68,8 @@
       <div id="ticks" aria-hidden="true"></div>
       <p class="note legend" aria-hidden="true"><i></i><span data-t="key_shut"></span><i class="maybe"></i><span data-t="key_maybe"></span></p>
       <p id="gaps"></p>
-      <ul id="closures"></ul>
+      <ul id="closures" class="rows"></ul>
+      <p id="updated" class="note"></p>
     </section>
 
     <section id="alert-section" hidden>
@@ -83,28 +87,30 @@
         <p id="alert-note" role="status"></p>
       </form>
     </section>
-
-    <section>
-      <h2 data-t="board"></h2>
-      <ul id="coming" class="rows"></ul>
-    </section>
   </div>
 </div>
 
-<div class="view wide" id="view-week" hidden>
+<div class="view" id="view-week" hidden>
+  <section>
+    <h2 data-t="trip"></h2>
+    <p class="note" data-t="trip_note"></p>
+    <label class="field"><span data-t="trip_time"></span><input type="time" id="trip" name="trip" step="600" autocomplete="off" required></label>
+    <ul id="trip-days" class="bars"></ul>
+  </section>
   <section>
     <h2 data-t="week"></h2>
     <p class="note" data-t="week_note"></p>
     <div id="heat"></div>
   </section>
-  <h2 id="day-title"></h2>
+  <h2 id="day-title" aria-live="polite"></h2>
   <dl class="tiles" id="day-tiles"></dl>
   <div class="pair">
     <section>
       <h2 data-t="by_hour"></h2>
-      <p id="hour-readout" aria-live="polite"></p>
-      <div id="hours" class="columns"></div>
+      <p id="hour-readout"></p>
+      <div id="hours" class="columns" aria-hidden="true"></div>
       <div class="axis" id="hour-axis" aria-hidden="true"></div>
+      <input type="range" id="hour" name="hour" min="0" max="23" autocomplete="off" data-label="by_hour">
     </section>
     <section>
       <h2 data-t="clear_times"></h2>
@@ -114,29 +120,36 @@
   </div>
 </div>
 
-<div class="view wide" id="view-trains" hidden>
+<div class="view" id="view-trains" hidden>
   <div class="filters">
-    <label><span data-t="search"></span><input type="search" id="q" name="q" autocomplete="off" spellcheck="false"></label>
-    <label><span data-t="kind"></span><select id="type" name="type" autocomplete="off"></select></label>
-    <label><span data-t="sort"></span><select id="sort" name="sort" autocomplete="off"></select></label>
+    <label class="field"><span data-t="search"></span><input type="search" id="q" name="q" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
+    <label class="field"><span data-t="kind"></span><select id="type" name="type" autocomplete="off"></select></label>
+    <label class="field"><span data-t="sort"></span><select id="sort" name="sort" autocomplete="off"></select></label>
   </div>
   <section>
-    <p id="train-count" class="note" role="status"></p>
-    <ul id="trains" class="rows"></ul>
+    <h2 id="train-count" aria-live="polite"></h2>
+    <ul id="trains"></ul>
   </section>
 </div>
 
-<div class="view wide" id="view-record" hidden>
+<div class="view" id="view-record" hidden>
+  <h2 data-t="g_now"></h2>
   <dl class="tiles" id="record-tiles"></dl>
+  <h2 data-t="g_late"></h2>
   <div class="pair">
-    <section><h2 data-t="late_by_type"></h2><p class="note" data-t="average_note"></p><ul id="late-type" class="bars"></ul></section>
-    <section><h2 data-t="late_by_time"></h2><p class="note" data-t="average_note"></p><ul id="late-time" class="bars"></ul></section>
-    <section><h2 data-t="most_late"></h2><ul id="most-late" class="bars"></ul></section>
-    <section><h2 data-t="least_late"></h2><ul id="least-late" class="bars"></ul></section>
+    <section><h3 data-t="late_by_type"></h3><p id="say-type" class="note"></p><ul id="late-type" class="bars"></ul></section>
+    <section><h3 data-t="late_by_time"></h3><p id="say-time" class="note"></p><ul id="late-time" class="bars"></ul></section>
+    <section><h3 data-t="most_late"></h3><ul id="most-late" class="bars"></ul></section>
+    <section><h3 data-t="least_late"></h3><ul id="least-late" class="bars"></ul></section>
   </div>
-  <section><h2 data-t="past_days"></h2><p class="note" data-t="past_note"></p>
-    <div class="scroll"><table><thead><tr>
-      <th data-t="day"></th><th data-t="seen"></th><th data-t="typical_late"></th><th data-t="very_late"></th><th data-t="cancelled"></th>
+  <h2 data-t="g_traffic"></h2>
+  <div class="pair">
+    <section><h3 data-t="week_types"></h3><ul id="week-types" class="bars"></ul></section>
+    <section><h3 data-t="late_spread"></h3><ul id="late-spread" class="bars"></ul></section>
+  </div>
+  <section><h3 data-t="past_days"></h3><p class="note" data-t="past_note"></p>
+    <div class="scroll" tabindex="0" role="region" data-label="past_days"><table><thead><tr>
+      <th scope="col" data-t="day"></th><th scope="col" data-t="seen"></th><th scope="col" data-t="typical_late"></th><th scope="col" data-t="very_late"></th><th scope="col" data-t="cancelled"></th>
     </tr></thead><tbody id="past"></tbody></table></div>
   </section>
   <p id="accuracy" class="note"></p>
