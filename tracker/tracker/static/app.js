@@ -123,7 +123,7 @@ function drawClosures() {
   $("ticks").replaceChildren(...[0, 1, 2, 3, 4].map((i) => el("span", clock(now + i * 1800))));
   $("closures").replaceChildren(...soon.map((c) => {
     const li = el("li");
-    li.append(el("b", t("range", { a: clock(c.shut - c.spread), b: clock(c.shut + c.spread), c: clock(c.open) })),
+    li.append(el("b", t("range", { a: clock(c.shut), s: c.spread / 60, c: clock(c.open) })),
       el("br"), el("small", `${c.trains.join(", ")} (${t(c.live ? "live" : "timetable")})`));
     return li;
   }));
