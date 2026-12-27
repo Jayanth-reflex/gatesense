@@ -62,7 +62,8 @@ def test_monthly_limit_stops_requests(client, monkeypatch):
 
 def test_report_changes_status_and_is_rate_limited(client):
     assert client.post("/api/report", json={"kind": "shut"}).status_code == 204
-    assert client.get("/api/state").json()["status"]["state"] == "shut"
+    r = client.get("/api/state")
+    assert r.json()["status"]["state"] == "shut" and "s-maxage=15" in r.headers["cache-control"]
     assert client.post("/api/report", json={"kind": "open"}).status_code == 429
 
 
@@ -70,7 +71,7 @@ def test_insights_and_subscribe_validation(client):
     main.app.state.core.feed = FakeFeed()
     client.get("/api/state")
     s = client.get("/api/insights").json()
-    assert len(s["week"]) == 7 and all(len(d["minutes"]) == 24 for d in s["week"])
+    assert len(s["week"]) == 7 and all(len(d["minutes"]) == 144 for d in s["week"])
     assert sum(d["closures"] for d in s["week"]) == 7 and s["trains"][0]["source"] == "A"
     body = {"endpoint": "https://10.0.0.1/x", "keys": {"p256dh": "a", "auth": "b"},
             "lang": "en", "days": "01", "from_min": 0, "to_min": 60}

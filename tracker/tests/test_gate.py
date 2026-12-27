@@ -61,8 +61,8 @@ def test_reports_are_scored_against_the_forecast():
     assert not judge(T + 5000, "open", closures)["unscheduled"]
 
 
-def test_usual_day_counts_minutes_per_hour_and_finds_clear_times():
+def test_usual_day_counts_minutes_and_finds_clear_times():
     hour = 3600
     day = gate.usual_day([gate.Closure(9 * hour + 3300, 10 * hour + 300, False)], 0)
-    assert day["closures"] == 1 and day["minutes"][9] == 5 and day["minutes"][10] == 5
+    assert day["closures"] == 1 and day["minutes"][59] == 5 and day["minutes"][60] == 5
     assert day["gaps"] == [{"from": 6 * hour, "to": 9 * hour + 3300}, {"from": 10 * hour + 300, "to": 22 * hour}]

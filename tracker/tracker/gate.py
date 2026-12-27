@@ -63,10 +63,10 @@ def forecast(trains: list[Train], lead_s: int = LEAD_S, clear_s: int = CLEAR_S) 
 
 
 def usual_day(closures: list[Closure], start: int) -> dict:
-    """Totals for the day from start: minutes shut per hour, and the longest clear times by day."""
+    """Totals for the day from start: minutes shut in each 10 minutes, and the longest clear times by day."""
     end = start + 86400
-    minutes = [round(sum(max(0, min(c.open, a + 3600) - max(c.shut, a)) for c in closures) / 60)
-               for a in range(start, end, 3600)]
+    minutes = [round(sum(max(0, min(c.open, a + 600) - max(c.shut, a)) for c in closures) / 60, 1)
+               for a in range(start, end, 600)]
     gaps = []
     free = start + 6 * 3600
     for c in closures:

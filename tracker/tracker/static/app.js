@@ -27,6 +27,13 @@ const tile = (label, value, note = "") => {
   return div;
 };
 const duration = (min) => min < 60 ? t("min", { m: min }) : t("hm", { h: Math.floor(min / 60), m: min % 60 });
+const placed = (tag, ...children) => {
+  const e = el(tag);
+  e.append(...children);
+  return e;
+};
+const dayName = (i) => clock((i + 4) * 86400, { weekday: "long" }); // 5 January 1970 was a Monday
+const typeName = (x) => x === "Suburban" ? "MMTS" : x; // the local trains are known by this name
 const lateness = (m) => m === null ? t("no_past") : m > 0 ? t("usually", { m }) : t("usually_ok");
 
 // The address holds the open view and its choice, such as #week/5 or #trains/DEMU.
@@ -37,7 +44,7 @@ function route() {
 
 function drawText() {
   document.documentElement.lang = lang;
-  document.title = t("title");
+  for (const e of document.querySelectorAll("[data-label]")) e.setAttribute("aria-label", t(e.dataset.label));
   for (const e of document.querySelectorAll("[data-t]")) e.textContent = t(e.dataset.t);
   const checked = [...document.querySelectorAll("#days input")].map((i) => i.checked);
   $("days").replaceChildren(...TEXT[lang].weekdays.map((name, i) => {
@@ -50,14 +57,16 @@ function drawText() {
     label.append(box, name);
     return label;
   }));
-  $("plan").replaceChildren(...[0, 5, 10, 15, 20, 30, 45].map((m) => {
+  const plan = [0, 5, 10, 15, 20, 30].includes(+localStorage.plan) ? +localStorage.plan : 10;
+  $("plan").replaceChildren(...[0, 5, 10, 15, 20, 30].map((m) => {
     const label = el("label");
     const box = el("input");
     box.type = "radio";
     box.name = "plan";
     box.value = m;
-    box.checked = m === Number(localStorage.plan ?? 10);
-    label.append(box, el("span", m ? t("in_min", { m }) : t("plan_now")));
+    box.checked = m === plan;
+    label.append(box, el("span", m || t("plan_now")));
+    if (m) box.setAttribute("aria-label", t("min", { m }));
     return label;
   }));
   const sort = $("sort").value || "time";
@@ -123,8 +132,8 @@ function drawClosures() {
   $("ticks").replaceChildren(...[0, 1, 2, 3, 4].map((i) => el("span", clock(now + i * 1800))));
   $("closures").replaceChildren(...soon.map((c) => {
     const li = el("li");
-    li.append(el("b", t("range", { a: clock(c.shut), s: c.spread / 60, c: clock(c.open) })),
-      el("br"), el("small", `${c.trains.join(", ")} (${t(c.live ? "live" : "timetable")})`));
+    li.append(el("b", t("shuts", { a: clock(c.shut) })), el("span", t(c.live ? "live" : "timetable"), c.live ? "tag live" : "tag"),
+      el("p", c.trains.join(", ")), el("small", t("opens", { c: clock(c.open), s: c.spread / 60 })));
     return li;
   }));
   // A gap counts only if it survives the forecast being early or late.
@@ -139,29 +148,19 @@ function drawClosures() {
     : gaps.length ? t("gaps", { g: gaps.join(", ") }) : "";
 }
 
-function drawComing() {
-  $("coming").replaceChildren(...state.trains.filter((x) => x.dep > nowTs()).slice(0, 8).map((x) => {
-    const li = el("li");
-    const running = x.delay === null ? t("no_live")
-      : x.delay > 0 ? t("late_now", { m: x.delay }) : x.delay < 0 ? t("early_now", { m: -x.delay }) : t("on_time");
-    li.append(el("b", `${x.number} ${x.name}`), el("span", clock(x.dep)), el("small", lateness(x.usual)), el("small", running));
-    return li;
-  }));
-}
-
 function drawNow() {
   if (!state) return;
   drawStatus();
   drawPlan();
   drawClosures();
-  drawComing();
 }
 
-async function load() {
+async function load(fresh) {
   try {
-    const r = await fetch("api/state");
+    const r = await fetch(fresh ? `api/state?fresh=${Date.now()}` : "api/state");
     if (!r.ok) throw new Error(r.status);
     state = await r.json();
+    state.now += Number(r.headers.get("age")); // a saved copy can be some seconds old
     loadedAt = performance.now();
     $("alert-section").hidden = !state.push_key;
     drawNow();
@@ -172,7 +171,7 @@ async function load() {
     $("headline").textContent = t("not_sure");
     $("basis").textContent = t("offline");
     $("next").textContent = $("updated").textContent = "";
-    for (const id of ["strip", "ticks", "closures", "coming"]) $(id).replaceChildren();
+    for (const id of ["strip", "ticks", "closures"]) $(id).replaceChildren();
     delete $("verdict").dataset.v;
     $("verdict").firstElementChild.textContent = t("v_unknown");
     $("verdict").lastElementChild.textContent = t("offline");
@@ -180,13 +179,33 @@ async function load() {
   }
 }
 
-const total = (d) => d.minutes.reduce((a, b) => a + b, 0);
+const byHour = (d) => [...Array(24)].map((_, h) => Math.round(d.minutes.slice(h * 6, h * 6 + 6).reduce((a, b) => a + b, 0)));
+const total = (d) => Math.round(d.minutes.reduce((a, b) => a + b, 0));
+const slotName = (slot) => clock(slot * 600 - 19800);
+
+function drawTrip() {
+  if (!$("trip").value) return;
+  const [h, m] = $("trip").value.split(":");
+  const at = h * 6 + Math.floor(m / 10);
+  // Minutes shut in the half hour around a 10-minute slot, wrapping past midnight.
+  const shut = (d, slot) => Math.round([-1, 0, 1].reduce((sum, i) => sum + d.minutes[(slot + i + 144) % 144], 0));
+  const rows = insights.week.map((d, i) => {
+    let best = at;
+    for (const step of [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]) {
+      if (shut(d, at + step) < shut(d, best)) best = at + step;
+    }
+    const better = shut(d, at) - shut(d, best) >= 3;
+    return [TEXT[lang].weekdays[i], shut(d, at), better ? t("quieter", { t: slotName((best + 144) % 144), m: shut(d, best) }) : ""];
+  });
+  bars("trip-days", rows, 30);
+}
 
 function drawWeek() {
-  const { week, unscheduled } = insights;
+  drawTrip();
+  const { unscheduled } = insights;
+  const week = insights.week.map((d) => ({ ...d, minutes: byHour(d) }));
   const picked = Number(route().arg ?? today());
   const names = TEXT[lang].weekdays;
-  const dayName = (i) => clock((i + 4) * 86400, { weekday: "long" }); // 5 January 1970 was a Monday
   const most = Math.max(...week.flatMap((d) => d.minutes), 1);
   const hours = el("div", undefined, "hours");
   hours.append(el("span"), ...week[0].minutes.map((_, h) => el("span", h % 6 ? "" : hourName(h))));
@@ -194,7 +213,7 @@ function drawWeek() {
     const row = el("button");
     row.type = "button";
     row.setAttribute("aria-pressed", i === picked);
-    row.setAttribute("aria-label", `${dayName(i)}: ${duration(total(d))}`);
+    row.setAttribute("aria-label", `${names[i]}: ${duration(total(d))}`);
     row.append(el("span", names[i]), ...d.minutes.map((m, h) => {
       const cell = el("i");
       cell.append(el("b"));
@@ -217,24 +236,27 @@ function drawWeek() {
     ...longest ? [tile(t("day_calm"), duration(Math.round((longest.to - longest.from) / 60)), `${clock(longest.from)} - ${clock(longest.to)}`)] : []);
 
   hour ??= busiest;
-  const read = (h) => t("hour_read", { a: hourName(h), b: hourName((h + 1) % 24), m: d.minutes[h] })
-    + (unscheduled[h] ? `. ${t("extra", { d: unscheduled[h] })}` : "");
-  $("hour-readout").textContent = read(hour);
-  $("hours").replaceChildren(...d.minutes.map((m, h) => {
-    const b = el("button");
-    b.type = "button";
-    b.setAttribute("aria-label", read(h));
-    b.setAttribute("aria-pressed", h === hour);
+  const tallest = Math.max(...d.minutes, 1);
+  $("hours").replaceChildren(...d.minutes.map((m) => {
     const fill = el("i");
-    fill.style.height = `${m / Math.max(...d.minutes, 1) * 100}%`;
-    b.append(fill);
-    b.onclick = b.onpointerenter = b.onfocus = () => {
-      hour = h;
-      $("hour-readout").textContent = read(h);
-      for (const x of $("hours").children) x.setAttribute("aria-pressed", x === b);
-    };
-    return b;
+    fill.style.height = `${m / tallest * 100}%`;
+    return placed("div", fill);
   }));
+  const pick = (h) => {
+    hour = h;
+    const text = t("hour_read", { a: hourName(h), b: hourName((h + 1) % 24), m: d.minutes[h] })
+      + (unscheduled[h] ? `. ${t("extra", { d: unscheduled[h] })}` : "");
+    $("hour-readout").textContent = text;
+    $("hour").value = h;
+    $("hour").setAttribute("aria-valuetext", text);
+    [...$("hours").children].forEach((x, i) => x.classList.toggle("on", i === h));
+  };
+  pick(hour);
+  $("hour").oninput = () => pick(+$("hour").value);
+  $("hours").onpointermove = $("hours").onpointerdown = (e) => {
+    const i = [...$("hours").children].indexOf(e.target.closest("#hours > div"));
+    if (i >= 0) pick(i);
+  };
   $("hour-axis").replaceChildren(...[0, 6, 12, 18, 0].map((h) => el("span", hourName(h))));
   $("day-gaps").replaceChildren(...d.gaps.map((g) => {
     const li = el("li");
@@ -246,61 +268,77 @@ function drawWeek() {
 function drawTrains() {
   const all = insights.trains;
   const type = route().arg || "";
-  $("type").replaceChildren(new Option(t("all"), ""), ...[...new Set(all.map((x) => x.type))].sort().map((x) => new Option(x, x)));
+  $("type").replaceChildren(new Option(t("all"), ""), ...[...new Set(all.map((x) => x.type))].sort().map((x) => new Option(typeName(x), x)));
   $("type").value = type;
   const words = $("q").value.toLowerCase().trim();
   const shown = all.filter((x) => (!type || x.type === type)
-    && [x.number, x.name, x.source, x.destination].join(" ").toLowerCase().includes(words));
+    && [x.number, x.name, x.source, x.destination, typeName(x.type)].join(" ").toLowerCase().includes(words));
   if ($("sort").value === "late") shown.sort((a, b) => (b.usual ?? -999) - (a.usual ?? -999));
   $("train-count").textContent = shown.length ? t("count", { n: shown.length }) : t("no_match");
+  const running = new Map((state?.trains || []).filter((x) => x.live).map((x) => [x.number, x.delay]));
   $("trains").replaceChildren(...shown.map((x) => {
-    const li = el("li");
     const [h, m] = x.dep.split(":");
     const days = x.days.length === 7 ? t("daily") : [...x.days].map((d) => TEXT[lang].weekdays[d]).join(", ");
-    const facts = [t("to_place", { a: x.source, b: x.destination }), days];
-    if (!x.halt) facts.push(t("passes"));
+    const facts = [t("to_place", { a: x.source, b: x.destination }), days, t(x.halt ? "stops" : "passes")];
     if (x.on_time !== null) facts.push(t("on_time_share", { p: Math.round(x.on_time) }));
-    li.append(el("b", `${x.number} ${x.name}`), el("span", clock(h * 3600 + m * 60 - 19800)),
-      el("small", facts.join(" · ")), el("small", lateness(x.usual)));
-    return li;
+    const head = placed("summary", el("b", x.name), el("span", clock(h * 3600 + m * 60 - 19800)),
+      el("small", `${x.number} · ${typeName(x.type)}`), el("small", lateness(x.usual)));
+    if (running.has(x.number)) head.append(el("small", running.get(x.number) > 0 ? t("today_late", { m: running.get(x.number) }) : t("today_ok"), "tag live"));
+    return placed("li", placed("details", head, placed("ul", ...facts.map((f) => el("li", f)))));
   }));
 }
 
-function bars(id, rows) {
-  const most = Math.max(...rows.map((r) => r[1]), 1);
-  $(id).replaceChildren(...rows.map(([label, value]) => {
-    const li = el("li");
-    const track = el("div");
+function bars(id, rows, most = Math.max(...rows.map((r) => r[1]), 1), unit = "min") {
+  $(id).replaceChildren(...rows.map(([label, value, note]) => {
     const fill = el("i");
     fill.style.width = `${Math.max(0, value) / most * 100}%`;
-    track.append(fill);
-    li.append(el("span", label), track, el("span", t("min", { m: value })));
+    const li = placed("li", el("span", label), el("span", unit ? t(unit, { m: value }) : value), placed("div", fill));
+    if (note) li.append(el("small", note));
     return li;
   }));
 }
 
 function drawRecord() {
-  const known = insights.trains.filter((x) => x.usual !== null);
+  const { trains, errors, week, past_days: past } = insights;
+  const known = trains.filter((x) => x.usual !== null);
   const groups = (key) => {
     const out = {};
     for (const x of known) (out[key(x)] ??= []).push(x.usual);
     return Object.entries(out).map(([k, list]) => [k, median(list)]);
   };
-  const { live, timetable } = insights.errors;
   const miss = (label, e) => tile(label, e.n ? t("min", { m: e.typical }) : "-", e.n ? t("miss_note", { c: e.within_10, n: e.n }) : t("no_data"));
+  const latest = past.find((d) => d.late !== null);
+  const days = week.map((d, i) => [total(d), i]).sort((a, b) => b[0] - a[0]);
+  const dayTile = (label, [m, i]) => tile(label, dayName(i), t("shut_total", { t: duration(m) }));
   $("record-tiles").replaceChildren(
-    miss(t("miss_live"), live), miss(t("miss_table"), timetable),
-    tile(t("average_late"), known.length ? t("min", { m: median(known.map((x) => x.usual)) }) : "-"),
-    tile(t("with_past"), `${known.length} / ${insights.trains.length}`));
-  bars("late-type", groups((x) => x.type).sort((a, b) => b[1] - a[1]));
-  bars("late-time", groups((x) => Math.floor(parseInt(x.dep) / 3)).map(([k, v]) => [`${hourName(k * 3)} - ${hourName((k * 3 + 3) % 24)}`, v]));
-  const ranked = [...known].sort((a, b) => b.usual - a.usual).map((x) => [`${x.number} ${x.name}`, x.usual]);
+    ...latest && known.length ? [tile(t("late_on", { d: clock(latest.start, { weekday: "long" }) }), t("min", { m: latest.late }), lateness(median(known.map((x) => x.usual))))] : [],
+    dayTile(t("busiest_day"), days[0]), dayTile(t("quietest_day"), days[6]),
+    miss(t("miss_live"), errors.live), miss(t("miss_table"), errors.timetable));
+
+  const types = groups((x) => typeName(x.type)).sort((a, b) => b[1] - a[1]);
+  const times = groups((x) => Math.floor(parseInt(x.dep) / 3)).map(([k, m]) => [`${hourName(k * 3)} - ${hourName((k * 3 + 3) % 24)}`, m]);
+  if (types.length) {
+    $("say-type").textContent = t("say_latest", { a: types[0][0], b: types[types.length - 1][0] });
+    const worst = [...times].sort((a, b) => b[1] - a[1]);
+    $("say-time").textContent = t("say_latest", { a: worst[0][0], b: worst[worst.length - 1][0] });
+  }
+  bars("late-type", types);
+  bars("late-time", times);
+  const ranked = [...known].sort((a, b) => b.usual - a.usual).map((x) => [x.name, x.usual, x.number]);
   bars("most-late", ranked.slice(0, 5));
-  bars("least-late", ranked.slice(-5).reverse());
-  $("past").replaceChildren(...insights.past_days.map((d) => {
+  bars("least-late", ranked.slice(-5).reverse(), Math.max(...ranked.map((r) => r[1]), 1));
+
+  const perWeek = {};
+  for (const x of trains) perWeek[typeName(x.type)] = (perWeek[typeName(x.type)] || 0) + x.days.length;
+  bars("week-types", Object.entries(perWeek).sort((a, b) => b[1] - a[1]), undefined, "");
+  const steps = [[-Infinity, 10, t("under", { m: 10 })], [10, 20, "10 - 19"], [20, 30, "20 - 29"], [30, 60, "30 - 59"], [60, Infinity, "60+"]];
+  bars("late-spread", steps.map(([from, to, label], i) =>
+    [i ? t("min", { m: label }) : label, known.filter((x) => x.usual >= from && x.usual < to).length]), undefined, "");
+  $("past").replaceChildren(...past.map((d) => {
     const row = el("tr");
-    row.append(el("td", clock(d.start, { weekday: "short", day: "numeric", month: "short" })), el("td", d.seen),
-      el("td", d.late === null ? "-" : t("min", { m: d.late })), el("td", d.very_late), el("td", d.cancelled));
+    const day = el("th", clock(d.start, { weekday: "short", day: "numeric", month: "short" }));
+    day.scope = "row";
+    row.append(day, el("td", d.seen), el("td", d.late === null ? "-" : t("min", { m: d.late })), el("td", d.very_late), el("td", d.cancelled));
     return row;
   }));
   const a = insights.accuracy;
@@ -309,6 +347,7 @@ function drawRecord() {
 
 async function show() {
   const { view } = route();
+  document.title = `${t(`nav_${view}`)} - ${t("title")}`;
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
   for (const a of document.querySelectorAll("#nav a")) {
     if (a.hash === `#${view}`) a.setAttribute("aria-current", "page");
@@ -336,7 +375,7 @@ for (const b of document.querySelectorAll("[data-kind]")) {
     const r = await post("api/report", { kind: b.dataset.kind });
     $("thanks").textContent = t(r?.ok ? "thanks" : r?.status === 429 ? "too_soon" : "failed");
     b.disabled = false;
-    load();
+    load(true);
   };
 }
 
@@ -385,6 +424,8 @@ $("stop").onclick = async () => {
 };
 
 $("plan").onchange = (e) => { localStorage.plan = e.target.value; if (state) drawPlan(); };
+$("trip").value = localStorage.trip || "09:00";
+$("trip").onchange = () => { localStorage.trip = $("trip").value; drawTrip(); };
 $("q").oninput = $("sort").onchange = drawTrains;
 $("type").onchange = () => { history.replaceState(null, "", `#trains/${encodeURIComponent($("type").value)}`); drawTrains(); };
 $("lang").value = lang;
@@ -395,13 +436,13 @@ document.querySelector(".skip").onclick = (e) => { e.preventDefault(); $("main")
 window.onhashchange = () => { show(); scrollTo(0, 0); };
 
 drawText();
-if ("serviceWorker" in navigator && "PushManager" in window) {
-  navigator.serviceWorker.register("sw.js");
-} else {
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+if (!("serviceWorker" in navigator && "PushManager" in window)) {
   $("push-off").hidden = false;
   $("alerts").hidden = true;
 }
 $("headline").textContent = t("loading");
 load();
 show();
-setInterval(() => { if (!document.hidden) load(); }, 30000);
+setInterval(() => { if (!document.hidden) load(); }, 60000);
+setInterval(() => { if (route().view === "now") drawNow(); }, 15000);
