@@ -33,6 +33,15 @@ const icon = (name) => {
   svg.append(use);
   return svg;
 };
+// The button offers the theme that is not showing.
+function drawTheme() {
+  const other = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  const sign = icon(other);
+  sign.setAttribute("class", "");
+  $("theme").value = other;
+  $("theme").setAttribute("aria-label", t("mode", { x: t(other) }));
+  $("theme").replaceChildren(sign, t(other));
+}
 const duration = (min) => min < 60 ? t("min", { m: min }) : t("hm", { h: Math.floor(min / 60), m: min % 60 });
 const kind = (type) => TEXT[lang][`k_${type}`] || type;
 // An opening shorter than our own error is not worth promising, so closures that close together count as one.
@@ -59,6 +68,7 @@ function drawText() {
   for (const e of document.querySelectorAll("[data-t]")) e.textContent = t(e.dataset.t);
   for (const e of document.querySelectorAll("[data-label]")) e.setAttribute("aria-label", t(e.dataset.label));
   press("lang", lang);
+  drawTheme();
   const checked = [...document.querySelectorAll("#days input")].map((i) => i.checked);
   $("days").replaceChildren(...TEXT[lang].weekdays.map((name, i) => {
     const box = el("input");
@@ -479,6 +489,14 @@ $("day").onclick = (e) => { if (e.target.value) go(`#trip/${e.target.value}`); }
 $("which").onclick = (e) => { if (e.target.type) go(e.target.value ? "#trains/all" : "#trains"); };
 $("q").oninput = $("type").onchange = drawTrains;
 $("lang").onclick = (e) => { if (e.target.value) { localStorage.lang = lang = e.target.value; drawText(); drawNow(); show(); } };
+$("theme").onclick = () => {
+  // Going back to the device's own theme also goes back to following it.
+  if ($("theme").value === deviceTheme()) localStorage.removeItem("theme");
+  else localStorage.theme = $("theme").value;
+  setTheme();
+  drawTheme();
+};
+deviceDark.onchange = () => { setTheme(); drawTheme(); };
 document.onvisibilitychange = () => { if (!document.hidden) load(); };
 // Moving focus only: #main in the address would change the page.
 document.querySelector(".skip").onclick = (e) => { e.preventDefault(); $("main").focus(); };
