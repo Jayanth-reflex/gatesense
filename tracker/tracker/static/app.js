@@ -370,11 +370,12 @@ async function show() {
   if (view === "now") return drawNow();
   if (!insights) {
     $("load-note").textContent = t("loading");
+    $(`view-${view}`).hidden = true; // its buttons need the data
     const r = await fetch("api/insights").catch(() => null);
     const data = r?.ok ? await r.json() : null;
     if (!data?.trains.length) {
-      $(`view-${view}`).hidden = true;
-      return $("load-note").textContent = t("load_failed");
+      if (route().view === view) $("load-note").textContent = t("load_failed");
+      return;
     }
     insights = data;
     return show();
