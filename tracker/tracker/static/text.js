@@ -1,7 +1,7 @@
 // {x} marks a value filled in by app.js. Telugu and Hindi need a check by a native reader.
 const TEXT = {
   en: {
-    title: "Bolarum gate", place: "Is the railway gate shut?", menu: "Pages", skip: "Skip to content",
+    title: "Bolarum gate", place: "Is the railway gate shut?", map: "Open map", menu: "Pages", skip: "Skip to content",
     nav_now: "Gate now", nav_trip: "My trip", nav_trains: "Trains", nav_facts: "Questions",
     loading: "Checking…",
     s_open: "Probably open", s_soon: "Could shut soon", s_shut: "Probably shut", s_shut_seen: "Shut", s_open_seen: "Open", s_unknown: "We can’t tell",
@@ -47,7 +47,7 @@ const TEXT = {
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
   },
   te: {
-    title: "బొల్లారం గేటు", place: "రైల్వే గేటు మూసి ఉందా?", menu: "పేజీలు", skip: "ప్రధాన భాగానికి వెళ్లండి",
+    title: "బొల్లారం గేటు", place: "రైల్వే గేటు మూసి ఉందా?", map: "మ్యాప్ చూడండి", menu: "పేజీలు", skip: "ప్రధాన భాగానికి వెళ్లండి",
     nav_now: "గేటు ఇప్పుడు", nav_trip: "నా ప్రయాణం", nav_trains: "రైళ్లు", nav_facts: "ప్రశ్నలు",
     loading: "చూస్తున్నాం…",
     s_open: "తెరిచి ఉండవచ్చు", s_soon: "త్వరలో మూయవచ్చు", s_shut: "మూసి ఉండవచ్చు", s_shut_seen: "మూసి ఉంది", s_open_seen: "తెరిచి ఉంది", s_unknown: "తెలియడం లేదు",
@@ -93,7 +93,7 @@ const TEXT = {
     weekdays: ["సోమ", "మంగళ", "బుధ", "గురు", "శుక్ర", "శని", "ఆది"],
   },
   hi: {
-    title: "बोलारम फाटक", place: "क्या रेलवे फाटक बंद है?", menu: "पेज", skip: "मुख्य भाग पर जाएं",
+    title: "बोलारम फाटक", place: "क्या रेलवे फाटक बंद है?", map: "नक्शा देखें", menu: "पेज", skip: "मुख्य भाग पर जाएं",
     nav_now: "फाटक अभी", nav_trip: "मेरा सफर", nav_trains: "ट्रेनें", nav_facts: "सवाल",
     loading: "देख रहे हैं…",
     s_open: "शायद खुला है", s_soon: "जल्द बंद हो सकता है", s_shut: "शायद बंद है", s_shut_seen: "बंद है", s_open_seen: "खुला है", s_unknown: "अभी पता नहीं",
