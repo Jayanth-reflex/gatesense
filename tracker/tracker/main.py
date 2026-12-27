@@ -178,7 +178,9 @@ async def state(response: Response):
     closures = core.closures(now)
     ok = store.feed_ok(now)
     # Vercel answers most visitors from this copy. The page adds its age to "now".
-    response.headers["Cache-Control"] = "public, max-age=0, s-maxage=15, stale-while-revalidate=30"
+    # Browsers get no copy: they would show an old forecast when the signal drops.
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Vercel-CDN-Cache-Control"] = "max-age=15, stale-while-revalidate=30"
     return {
         "now": now,
         "feed": {"ok": ok, "updated": int(store.get("board_at"))},
@@ -205,7 +207,8 @@ async def insights(response: Response):
         log.warning("storage failed: %s", e)
     store, now = core.store, now_s()
     if store.has_timetable():
-        response.headers["Cache-Control"] = "public, max-age=60, s-maxage=600, stale-while-revalidate=3600"
+        response.headers["Cache-Control"] = "max-age=60"
+        response.headers["Vercel-CDN-Cache-Control"] = "max-age=600, stale-while-revalidate=3600"
     today = datetime.fromtimestamp(now, IST).replace(hour=0, minute=0, second=0, microsecond=0)
     week = []
     for day in range(7):

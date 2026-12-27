@@ -63,7 +63,7 @@ def test_monthly_limit_stops_requests(client, monkeypatch):
 def test_report_changes_status_and_is_rate_limited(client):
     assert client.post("/api/report", json={"kind": "shut"}).status_code == 204
     r = client.get("/api/state")
-    assert r.json()["status"]["state"] == "shut" and "s-maxage=15" in r.headers["cache-control"]
+    assert r.json()["status"]["state"] == "shut" and r.headers["cache-control"] == "no-store"
     assert client.post("/api/report", json={"kind": "open"}).status_code == 429
 
 
