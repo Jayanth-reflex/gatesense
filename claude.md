@@ -1,5 +1,8 @@
 # System Design Document — "GateSense": Real-Time Railway Level-Crossing Alert System for Bolarum (BMO)
 
+> **Older design, not in use.** This describes the app in `apps/`, `firmware/`, `sensors/` and `infra/`.
+> The live gate tracker is in [`tracker/`](tracker), and [its README](tracker/README.md) describes how it works.
+
 ## The Solution, Explained Simply
 
 **The problem:** People near Bolarum station cannot tell when the railway gate will close or how long it will stay shut. Waits sometimes cross an hour, and the only alternative is a 10-12 km detour. Passenger trains are only half the story: goods, fuel and maintenance trains appear in no public timetable and cause many of the worst closures.
