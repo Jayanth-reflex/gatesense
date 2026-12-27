@@ -4,7 +4,9 @@ Forecasts when the railway gate at Bolarum (LC-250) will shut, from live train
 data and people's reports. It replaces the older app in this repository and
 shares no code with it.
 
-Design: https://claude.ai/artifact/J2D9pKuX58Wud8EfGJHrAW
+Live: https://bolarum-gate.vercel.app
+
+First design (the page has been rebuilt since): https://claude.ai/artifact/J2D9pKuX58Wud8EfGJHrAW
 
 ## Run
 
@@ -15,7 +17,7 @@ uv run pytest
 ```
 
 Get a key at https://railradar.in. Without one the app still takes reports, but
-says "Not sure" and shows no trains. It never falls back to made-up data.
+says "We can't tell" and shows no live trains. It never falls back to made-up data.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -27,8 +29,17 @@ says "Not sure" and shows no trains. It never falls back to made-up data.
 | `PUSH_CONTACT` | mailto:admin@example.com | Contact sent to push services. Set your own |
 | `FORWARDED_ALLOW_IPS` | 127.0.0.1 | Address of your reverse proxy. If wrong, all visitors look like one person and share one report limit |
 
-The page has four views: Gate now, My trip, Trains and Questions. Its layout
-follows Vercel's [Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines).
+The page has four views, in English, Telugu and Hindi:
+
+- Gate now: the likely state of the gate, when it is likely to change, an answer for
+  when you will reach it, the next 2 hours, and buttons to report it shut or open.
+- My trip: how often the gate is shut around a chosen time, on each day of the week.
+- Trains: what is coming, and every train with its usual delay.
+- Questions: ten common questions answered from the past data.
+
+It links to the gate in Google Maps, and is light or dark as the device is until the
+visitor picks. The browser remembers the language, the theme and the chosen times.
+The layout follows Vercel's [Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines).
 
 The feed is called only while someone has the page open or has alerts on.
 Requests are released day by day (about 16 a day on the free plan, unused ones
@@ -51,6 +62,7 @@ root directory `tracker`, a private Blob store connected to it (this sets
 - Browser alerts are off and hidden: nothing runs there between visits.
 - To change the RailRadar key: Project Settings, Environment Variables, edit
   `RAILRADAR_KEY`, then redeploy.
+- Every push to `main` redeploys the live site.
 
 ## How it works
 
@@ -71,16 +83,20 @@ without live data, half of that average is added to the timetable, until five of
 its own runs have been seen. On 2026-12-26 this cut the mean error of 44 trains
 from 36 to 23 minutes, and on 11 other trains the next morning from 25 to 14.
 
+## Checked so far
+
+- On 2026-12-26 and 27, 50 of the 58 trains that ran were seen live. Trains that have
+  not left their first station have no live data, so they count as timetable only. Most
+  go live in the last hour: 20 of 22 were live under 15 minutes away, 23 of 51 at 1 to 2 hours.
+- By 2026-12-27, live forecasts were typically 8 minutes off (12 of 15 within 10
+  minutes) and others 10 minutes off (9 of 18). The Questions view shows the current figures.
+- `runDays` is the day a train leaves its first station. Overnight trains land on the right day.
+
 ## Not yet proven
 
 - How long the forecast windows should be: 5 minutes either way for live trains and
-  10 for others. Only a few real departures have been compared so far.
-
-- RailRadar's live coverage at Bolarum across a full day. The client reads the
-  real responses correctly (checked 2026-12-26). Trains that have not left their
-  first station have no live data, so they count as timetable only.
+  10 for others. The figures above are from few trains, and are wider than that for many.
 - The starting guesses: shut 3 minutes before a train arrives, open 2 minutes
   after it leaves. Ten "it just shut" or "it just opened" reports replace each.
-- `runDays` is read as the day a train leaves its first station.
 - The Telugu and Hindi text needs a check by a native reader.
 - Goods trains are not in any feed. Only reports show them until a camera is added.
