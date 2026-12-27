@@ -34,7 +34,7 @@ REPORT_EVERY_S = 60
 TIMETABLE_DAYS = 7
 HISTORY_DAYS = 30
 HISTORY_RESERVE = 30  # past averages use only requests the live board can spare
-SEED = Path(__file__).parent / "seed.json"  # boards of 2026-12-26 and past averages
+SEED = Path(__file__).parent / "seed.json"  # boards of 2026-12-26 and 27, and past averages
 AHEAD_S = 8 * 3600
 
 

@@ -55,7 +55,7 @@ root directory `tracker`, a private Blob store connected to it (this sets
 - `gate.py`: forecast and status rules, no I/O. Start here.
 - `feed.py`: RailRadar client.
 - `blob.py`: saves the database to Vercel Blob, for hosting without a disk.
-- `seed.json`: past average delay of each train and the boards saved on 2026-12-26,
+- `seed.json`: past average delay of each train and the boards saved on 2026-12-26 and 27,
   loaded once into a new or older database.
 - `store.py`: SQLite, plus what is learned from past runs and reports.
 - `alerts.py`: browser push.
@@ -67,7 +67,7 @@ RailRadar gives each train's past average delay at each stop. The tracker keeps 
 for 30 days and renews it with requests the live board can spare. For a train
 without live data, half of that average is added to the timetable, until five of
 its own runs have been seen. On 2026-12-26 this cut the mean error of 44 trains
-from 36 to 23 minutes. That is one day, so watch "Track record".
+from 36 to 23 minutes, and on 11 other trains the next morning from 25 to 14.
 
 ## Not yet proven
 
