@@ -1,158 +1,170 @@
 const $ = (id) => document.getElementById(id);
 const TWO_HOURS = 7200;
-const VIEWS = ["now", "week", "trains", "record"];
+const VIEWS = ["now", "trip", "trains", "facts"];
+const PLANS = [0, 5, 10, 15, 20, 30];
 let lang = localStorage.lang || navigator.languages.map((l) => l.slice(0, 2)).find((l) => l in TEXT) || "en";
 let state = null;
 let loadedAt = 0;
 let insights = null;
-let hour = null; // the hour picked in the week view
 
 const t = (key, values = {}) => TEXT[lang][key].replace(/\{(\w+)\}/g, (_, k) => values[k]);
 const clock = (ts, options = { hour: "numeric", minute: "2-digit" }) =>
   new Intl.DateTimeFormat(`${lang}-IN`, { ...options, timeZone: "Asia/Kolkata" }).format(ts * 1000);
 // Hour of the day in IST. 00:00 IST is 18:30 UTC the day before.
 const hourName = (h) => clock(h * 3600 - 19800, { hour: "numeric" });
+const hours = (a, b) => t("span", { a: hourName(a), b: hourName(b % 24) });
+const dayName = (i) => clock((i + 4) * 86400, { weekday: "long" }); // 5 January 1970 was a Monday
 const today = () => (new Date(Date.now() + 19800000).getUTCDay() + 6) % 7;
 const nowTs = () => state.now + Math.round((performance.now() - loadedAt) / 1000);
+const sum = (list) => list.reduce((a, b) => a + b, 0);
 const median = (list) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)];
-const el = (tag, text, cls) => {
+const el = (tag, content, cls) => {
   const e = document.createElement(tag);
-  if (text !== undefined) e.textContent = text;
+  if (content !== undefined) e.append(...[content].flat());
   if (cls) e.className = cls;
   return e;
 };
-const tile = (label, value, note = "") => {
-  const div = el("div");
-  div.append(el("dt", label), el("dd", value), el("dd", note));
-  return div;
+const icon = (name) => {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.setAttribute("class", `mark ${name}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(use);
+  return svg;
 };
 const duration = (min) => min < 60 ? t("min", { m: min }) : t("hm", { h: Math.floor(min / 60), m: min % 60 });
-const placed = (tag, ...children) => {
-  const e = el(tag);
-  e.append(...children);
-  return e;
-};
-const dayName = (i) => clock((i + 4) * 86400, { weekday: "long" }); // 5 January 1970 was a Monday
-const typeName = (x) => x === "Suburban" ? "MMTS" : x; // the local trains are known by this name
-const lateness = (m) => m === null ? t("no_past") : m > 0 ? t("usually", { m }) : t("usually_ok");
+const kind = (type) => TEXT[lang][`k_${type}`] || type;
+// An opening shorter than our own error is not worth promising, so closures that close together count as one.
+const joined = (closures) => closures.reduce((out, c) => {
+  const last = out[out.length - 1];
+  if (!last || c.shut - last.open >= 300) return [...out, { ...c }];
+  Object.assign(last, { open: c.open, spread: Math.max(last.spread, c.spread), live: last.live && c.live, trains: [...last.trains, ...c.trains] });
+  return out;
+}, []);
+const usual = (m) => m === null ? t("no_past") : m > 0 ? t("usually", { m }) : t("usually_ok");
 
-// The address holds the open view and its choice, such as #week/5 or #trains/DEMU.
+// The address holds the open page and its choice, such as #trip/5 or #trains/all.
 function route() {
   const [name, arg] = decodeURIComponent(location.hash.slice(1)).split("/");
   return { view: VIEWS.includes(name) ? name : "now", arg };
 }
 
+function press(group, value) {
+  for (const b of $(group).children) b.setAttribute("aria-pressed", b.value === String(value));
+}
+
 function drawText() {
   document.documentElement.lang = lang;
-  for (const e of document.querySelectorAll("[data-label]")) e.setAttribute("aria-label", t(e.dataset.label));
   for (const e of document.querySelectorAll("[data-t]")) e.textContent = t(e.dataset.t);
+  for (const e of document.querySelectorAll("[data-label]")) e.setAttribute("aria-label", t(e.dataset.label));
+  press("lang", lang);
   const checked = [...document.querySelectorAll("#days input")].map((i) => i.checked);
   $("days").replaceChildren(...TEXT[lang].weekdays.map((name, i) => {
-    const label = el("label");
     const box = el("input");
     box.type = "checkbox";
     box.name = "day";
     box.value = i;
     box.checked = checked.length ? checked[i] : i < 5;
-    label.append(box, name);
-    return label;
+    return el("label", [box, name]);
   }));
-  const plan = [0, 5, 10, 15, 20, 30].includes(+localStorage.plan) ? +localStorage.plan : 10;
-  $("plan").replaceChildren(...[0, 5, 10, 15, 20, 30].map((m) => {
-    const label = el("label");
+  const plan = PLANS.includes(+localStorage.plan) ? +localStorage.plan : 10;
+  $("plan").replaceChildren(...PLANS.map((m) => {
     const box = el("input");
     box.type = "radio";
     box.name = "plan";
     box.value = m;
     box.checked = m === plan;
-    label.append(box, el("span", m || t("plan_now")));
-    if (m) box.setAttribute("aria-label", t("min", { m }));
-    return label;
+    return el("label", [box, el("span", m ? t("in_min", { m }) : t("plan_now"))]);
   }));
-  const sort = $("sort").value || "time";
-  $("sort").replaceChildren(new Option(t("by_time"), "time"), new Option(t("by_late"), "late"));
-  $("sort").value = sort;
+  $("day").replaceChildren(...TEXT[lang].weekdays.map((name, i) => {
+    const b = el("button", name);
+    b.type = "button";
+    b.value = i;
+    return b;
+  }));
+  if (!$("tell-when").hidden) askWhen();
 }
 
+// Gate now
 function drawStatus() {
   const { status: s, feed, closures } = state;
   const now = nowTs();
   const current = closures.find((c) => c.shut <= now && now < c.open);
   const next = closures.find((c) => c.shut > now);
-  const shut = s.state === "shut" || s.state === "likely_shut";
-  $("status").dataset.state = s.state;
-  $("headline").textContent = t(s.state);
-  $("basis").textContent = {
-    shut: reported, open: reported,
-    likely_shut: () => current ? t(current.live ? "by_live" : "by_timetable") : "",
-    no_train_due: () => t("goods"),
-    not_sure: () => t("no_feed"),
-  }[s.state]();
-  const inMin = (ts) => Math.max(1, Math.round((ts - now) / 60));
-  $("next").textContent = shut && current ? t("opens_in", { m: inMin(current.open), t: clock(current.open) })
-    : !shut && next && feed.ok
-      ? t(next.shut - now < 3600 ? "closes_in" : "next_later", { m: inMin(next.shut), t: clock(next.shut) }) : "";
-  $("updated").textContent = feed.updated ? t("updated", { t: clock(feed.updated) }) : "";
-
-  function reported() {
-    const who = s.people > 1 ? t("people", { n: s.people }) : t("person");
-    return t("by_people", { n: who, m: Math.round((now - s.reported_at) / 60) });
-  }
+  const name = s.state === "no_train_due" && current ? "likely_shut" : s.state; // a short opening inside a joined closure
+  const soon = name === "no_train_due" && next && next.shut - now <= next.spread;
+  const [look, title] = soon ? ["maybe", "s_soon"] : {
+    shut: ["shut", "s_shut_seen"], open: ["open", "s_open_seen"], likely_shut: ["shut", "s_shut"],
+    no_train_due: ["open", "s_open"], not_sure: ["unknown", "s_unknown"],
+  }[name];
+  const until = look === "shut" ? current?.open : look !== "unknown" && feed.ok && !current ? next?.shut : undefined;
+  $("status").dataset.look = look;
+  $("headline").textContent = t(title);
+  $("lead").textContent = until ? t(look === "shut" ? "should_open" : "next_shut") : "";
+  $("count").replaceChildren(...until ? [el("strong", duration(Math.max(1, Math.round((until - now) / 60)))), el("span", t("at_time", { t: clock(until) }))] : []);
+  $("basis").textContent = s.people
+    ? t("seen_by", { n: s.people > 1 ? t("people", { n: s.people }) : t("person"), m: Math.round((now - s.reported_at) / 60) })
+    : look === "unknown" ? t("b_none") : look === "shut" ? t(current?.live ? "b_live" : "b_table") : t("b_goods");
 }
 
 function drawPlan() {
-  const { closures, feed } = state;
-  const at = nowTs() + document.querySelector("#plan input:checked").value * 60;
+  const { closures, feed, status } = state;
+  const wait = +document.querySelector("#plan input:checked").value;
+  const at = nowTs() + wait * 60;
   const hit = closures.find((c) => c.shut <= at && at < c.open);
   const near = closures.find((c) => c.shut - c.spread <= at && at < c.open + c.spread);
   const next = closures.find((c) => c.shut > at);
-  const [kind, note] = !feed.ok ? ["unknown", t("no_feed")]
-    : hit ? ["shut", t("v_wait", { t: clock(hit.open) })]
-    : near ? ["maybe", t("v_close", { a: clock(near.shut), b: clock(near.open) })]
-    : ["clear", next ? t("v_next", { t: clock(next.shut) }) : t("v_none")];
-  $("verdict").dataset.v = kind;
-  $("verdict").firstElementChild.textContent = t(`v_${kind}`, { t: clock(at) });
-  $("verdict").lastElementChild.textContent = note;
+  // What people see at the gate now counts more than the forecast.
+  const [look, title, note] = wait <= 5 && status.state === "shut" && !hit ? ["shut", t("s_shut_seen"), t("a_seen_shut")]
+    : wait <= 5 && status.state === "open" && hit ? ["maybe", t("a_maybe", { t: clock(at) }), t("a_maybe_why")]
+    : !feed.ok ? ["unknown", t("s_unknown"), t("b_none")]
+    : hit ? ["shut", t("a_shut", { t: clock(at) }), t("a_shut_wait", { t: clock(hit.open) })]
+    : near ? ["maybe", t("a_maybe", { t: clock(at) }), t("a_maybe_why")]
+    : ["open", t("a_open", { t: clock(at) }), next ? t("a_open_next", { t: clock(next.shut) }) : t("a_open_long")];
+  answer(look, title, note);
 }
 
-function drawClosures() {
-  const { closures, feed } = state;
+function answer(look, title, note) {
+  $("verdict").replaceChildren(icon(look === "unknown" ? "maybe" : look), el("p", [el("strong", title), " ", note]));
+}
+
+function drawTimes() {
+  const { closures, feed, status } = state;
   const now = nowTs();
-  const end = now + TWO_HOURS;
-  const soon = closures.filter((c) => c.open > now && c.shut < end);
-  const bar = (from, to, cls) => {
-    const i = el("i", undefined, cls);
-    const a = Math.max(from, now);
-    i.style.left = `${(a - now) / TWO_HOURS * 100}%`;
-    i.style.width = `${Math.max(0, Math.min(to, end) - a) / TWO_HOURS * 100}%`;
-    return i;
-  };
-  $("strip").replaceChildren(...soon.map((c) => bar(c.shut - c.spread, c.open + c.spread, "maybe")),
-    ...soon.map((c) => bar(c.shut, c.open)));
-  $("ticks").replaceChildren(...[0, 1, 2, 3, 4].map((i) => el("span", clock(now + i * 1800))));
-  $("closures").replaceChildren(...soon.map((c) => {
-    const li = el("li");
-    li.append(el("b", t("shuts", { a: clock(c.shut) })), el("span", t(c.live ? "live" : "timetable"), c.live ? "tag live" : "tag"),
-      el("p", c.trains.join(", ")), el("small", t("opens", { c: clock(c.open), s: c.spread / 60 })));
-    return li;
-  }));
-  // A gap counts only if it survives the forecast being early or late.
-  const gaps = [];
+  const rows = [];
   let from = now;
-  for (const c of soon) {
-    if (c.shut - c.spread - from >= 300) gaps.push(`${clock(from)} - ${clock(c.shut - c.spread)}`);
-    from = Math.max(from, c.open + c.spread);
+  for (const c of closures.filter((c) => c.open > now)) {
+    if (c.shut - from >= 60) rows.push({ from, to: c.shut });
+    if (c.shut >= now + TWO_HOURS) break;
+    rows.push({ from: Math.max(c.shut, now), to: c.open, trains: c.trains, live: c.live });
+    from = c.open;
   }
-  if (end - from >= 300) gaps.push(`${clock(from)} - ${clock(end)}`);
-  $("gaps").textContent = !soon.length ? t(feed.ok ? "none" : "unknown_closures")
-    : gaps.length ? t("gaps", { g: gaps.join(", ") }) : "";
+  if (!rows.length || rows[rows.length - 1].trains) rows.push({ from });
+  // A report that disagrees with the forecast changes the first row, so the page never says two things.
+  const odd = rows[0]?.from === now && status.state === (rows[0].trains ? "open" : "shut") ? rows[0] : null;
+  const free = rows.filter((r) => r !== odd && !r.trains && r.to - r.from >= 600 && r.from < now + TWO_HOURS)
+    .sort((a, b) => (b.to - b.from) - (a.to - a.from))[0] || rows.find((r) => r !== odd && !r.to);
+  const whenText = (r) => !r.to ? t("from_on", { a: clock(r.from) }) : r.from === now ? t("now_to", { b: clock(r.to) }) : t("span", { a: clock(r.from), b: clock(r.to) });
+  const items = rows.map((r) => {
+    const text = el("div", [el("b", r === odd && !r.trains ? t("plan_now") : whenText(r)),
+      el("p", t(r.trains ? "t_shut" : "t_open") + (r.to ? ` ${t("for_min", { d: duration(Math.max(1, Math.round((r.to - r.from) / 60))) })}` : ""))]);
+    if (r === odd) text.lastChild.textContent = t(r.trains ? "s_soon" : "s_shut_seen");
+    if (r.trains) text.append(el("small", r.trains.join(", ")), el("small", t(r.live ? "tag_live" : "tag_table")));
+    return el("li", [icon(r === odd ? (r.trains ? "maybe" : "shut") : r.trains ? "shut" : "open"), text]);
+  });
+  $("best").replaceChildren(...feed.ok && free ? [el("span", t("best")), el("strong", whenText(free))] : []);
+  $("times").replaceChildren(...feed.ok ? items.slice(0, 4) : [el("li", el("p", t("b_none")))]);
+  $("times-later").replaceChildren(...items.slice(4));
+  $("times-more").hidden = !feed.ok || items.length <= 4;
+  $("updated").textContent = feed.updated ? t("updated", { t: clock(feed.updated) }) : "";
 }
 
 function drawNow() {
   if (!state) return;
   drawStatus();
   drawPlan();
-  drawClosures();
+  drawTimes();
 }
 
 async function load(fresh) {
@@ -160,6 +172,7 @@ async function load(fresh) {
     const r = await fetch(fresh ? `api/state?fresh=${Date.now()}` : "api/state");
     if (!r.ok) throw new Error(r.status);
     state = await r.json();
+    state.closures = joined(state.closures);
     state.now += Number(r.headers.get("age")); // a saved copy can be some seconds old
     loadedAt = performance.now();
     $("alert-section").hidden = !state.push_key;
@@ -167,182 +180,182 @@ async function load(fresh) {
   } catch {
     // An old answer must not stay on screen looking current.
     state = null;
-    $("status").dataset.state = "not_sure";
-    $("headline").textContent = t("not_sure");
-    $("basis").textContent = t("offline");
-    $("next").textContent = $("updated").textContent = "";
-    for (const id of ["strip", "ticks", "closures"]) $(id).replaceChildren();
-    delete $("verdict").dataset.v;
-    $("verdict").firstElementChild.textContent = t("v_unknown");
-    $("verdict").lastElementChild.textContent = t("offline");
-    $("gaps").textContent = t("unknown_closures");
+    $("status").dataset.look = "unknown";
+    $("headline").textContent = t("s_unknown");
+    $("basis").textContent = t("b_offline");
+    for (const id of ["lead", "count", "best", "times", "updated"]) $(id).replaceChildren();
+    $("times-more").hidden = true;
+    answer("unknown", t("s_unknown"), t("b_offline"));
   }
+  if (route().view === "trains") show();
 }
 
-const byHour = (d) => [...Array(24)].map((_, h) => Math.round(d.minutes.slice(h * 6, h * 6 + 6).reduce((a, b) => a + b, 0)));
-const total = (d) => Math.round(d.minutes.reduce((a, b) => a + b, 0));
-const slotName = (slot) => clock(slot * 600 - 19800);
+// My trip
+const block = (minutes, a, b) => Math.round(sum(minutes.slice(a * 6, b * 6)) / (b - a));
+const total = (d) => Math.round(sum(d.minutes));
 
 function drawTrip() {
-  if (!$("trip").value) return;
-  const [h, m] = $("trip").value.split(":");
-  const at = h * 6 + Math.floor(m / 10);
-  // Minutes shut in the half hour around a 10-minute slot, wrapping past midnight.
-  const shut = (d, slot) => Math.round([-1, 0, 1].reduce((sum, i) => sum + d.minutes[(slot + i + 144) % 144], 0));
-  const rows = insights.week.map((d, i) => {
-    let best = at;
-    for (const step of [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]) {
-      if (shut(d, at + step) < shut(d, best)) best = at + step;
-    }
-    const better = shut(d, at) - shut(d, best) >= 3;
-    return [TEXT[lang].weekdays[i], shut(d, at), better ? t("quieter", { t: slotName((best + 144) % 144), m: shut(d, best) }) : ""];
-  });
-  bars("trip-days", rows, 30);
-}
-
-function drawWeek() {
-  drawTrip();
-  const { unscheduled } = insights;
-  const week = insights.week.map((d) => ({ ...d, minutes: byHour(d) }));
-  const picked = Number(route().arg ?? today());
-  const names = TEXT[lang].weekdays;
-  const most = Math.max(...week.flatMap((d) => d.minutes), 1);
-  const hours = el("div", undefined, "hours");
-  hours.append(el("span"), ...week[0].minutes.map((_, h) => el("span", h % 6 ? "" : hourName(h))));
-  $("heat").replaceChildren(hours, ...week.map((d, i) => {
-    const row = el("button");
-    row.type = "button";
-    row.setAttribute("aria-pressed", i === picked);
-    row.setAttribute("aria-label", `${names[i]}: ${duration(total(d))}`);
-    row.append(el("span", names[i]), ...d.minutes.map((m, h) => {
-      const cell = el("i");
-      cell.append(el("b"));
-      cell.firstChild.style.opacity = m / most;
-      cell.title = t("hour_read", { a: hourName(h), b: hourName((h + 1) % 24), m });
-      return cell;
+  const { week, unscheduled } = insights;
+  if ($("trip").value) {
+    const [h, m] = $("trip").value.split(":");
+    const at = h * 6 + Math.floor(m / 10);
+    // Minutes shut in the half hour around a 10-minute slot, wrapping past midnight.
+    const shut = (d, slot) => Math.round(sum([-1, 0, 1].map((i) => d.minutes[(slot + i + 144) % 144])));
+    const groups = new Map(); // days with the same answer share one row
+    week.forEach((d, i) => {
+      let best = at;
+      for (const step of [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]) {
+        if (shut(d, at + step) < shut(d, best)) best = at + step;
+      }
+      const m = shut(d, at);
+      const look = m <= 5 ? "open" : m <= 12 ? "maybe" : "shut";
+      const better = m - shut(d, best) >= 3 ? clock(((best + 144) % 144) * 600 - 19800) : "";
+      const key = [m, better].join();
+      groups.set(key, { look, m, better, days: [...groups.get(key)?.days || [], i] });
+    });
+    $("trip-days").replaceChildren(...[...groups.values()].map(({ look, m, better, days }) => {
+      const names = days.length === 7 ? t("every_day") : days.length === 1 ? dayName(days[0]) : days.map((i) => TEXT[lang].weekdays[i]).join(", ");
+      const text = el("div", [el("b", names), el("p", t({ open: "d_open", maybe: "d_some", shut: "d_shut" }[look])), ...m ? [el("small", t("d_of", { m }))] : []]);
+      if (better) text.append(el("span", t("d_try", { t: better }), "tag"));
+      return el("li", [icon(look), text]);
     }));
-    row.onclick = () => { hour = null; history.replaceState(null, "", `#week/${i}`); drawWeek(); $("heat").children[i + 1].focus(); };
-    return row;
-  }));
-
+  }
+  const picked = Number(route().arg || today());
   const d = week[picked];
-  const busiest = d.minutes.indexOf(Math.max(...d.minutes));
-  const longest = [...d.gaps].sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
-  $("day-title").textContent = dayName(picked);
-  $("day-tiles").replaceChildren(
-    tile(t("day_closures"), d.closures),
-    tile(t("day_shut"), duration(total(d)), t("of_day", { p: Math.round(total(d) / 14.4) })),
-    tile(t("day_busiest"), hourName(busiest), t("hour_read", { a: hourName(busiest), b: hourName((busiest + 1) % 24), m: d.minutes[busiest] })),
-    ...longest ? [tile(t("day_calm"), duration(Math.round((longest.to - longest.from) / 60)), `${clock(longest.from)} - ${clock(longest.to)}`)] : []);
-
-  hour ??= busiest;
-  const tallest = Math.max(...d.minutes, 1);
-  $("hours").replaceChildren(...d.minutes.map((m) => {
-    const fill = el("i");
-    fill.style.height = `${m / tallest * 100}%`;
-    return placed("div", fill);
-  }));
-  const pick = (h) => {
-    hour = h;
-    const text = t("hour_read", { a: hourName(h), b: hourName((h + 1) % 24), m: d.minutes[h] })
-      + (unscheduled[h] ? `. ${t("extra", { d: unscheduled[h] })}` : "");
-    $("hour-readout").textContent = text;
-    $("hour").value = h;
-    $("hour").setAttribute("aria-valuetext", text);
-    [...$("hours").children].forEach((x, i) => x.classList.toggle("on", i === h));
-  };
-  pick(hour);
-  $("hour").oninput = () => pick(+$("hour").value);
-  $("hours").onpointermove = $("hours").onpointerdown = (e) => {
-    const i = [...$("hours").children].indexOf(e.target.closest("#hours > div"));
-    if (i >= 0) pick(i);
-  };
-  $("hour-axis").replaceChildren(...[0, 6, 12, 18, 0].map((h) => el("span", hourName(h))));
-  $("day-gaps").replaceChildren(...d.gaps.map((g) => {
-    const li = el("li");
-    li.append(el("b", `${clock(g.from)} - ${clock(g.to)}`), el("span", duration(Math.round((g.to - g.from) / 60))));
-    return li;
-  }));
+  press("day", picked);
+  const quiet = [...d.gaps].sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
+  $("day-facts").replaceChildren(el("li", t("f_times", { n: d.closures })), el("li", t("f_total", { d: duration(total(d)) })),
+    ...quiet ? [el("li", t("f_quiet", { a: clock(quiet.from), b: clock(quiet.to) }))] : []);
+  const byHour = (step) => [...Array(24 / step)].map((_, i) => {
+    const m = block(d.minutes, i * step, i * step + step);
+    return [hours(i * step, i * step + step), m, t(step === 1 ? "min" : "min_hour", { m }), step === 1 && unscheduled[i] ? t("x_goods", { h: hourName(i), d: unscheduled[i] }) : ""];
+  });
+  bars($("day-blocks"), byHour(3), 60);
+  bars($("day-hours"), byHour(1), 60);
 }
 
-function drawTrains() {
-  const all = insights.trains;
-  const type = route().arg || "";
-  $("type").replaceChildren(new Option(t("all"), ""), ...[...new Set(all.map((x) => x.type))].sort().map((x) => new Option(typeName(x), x)));
-  $("type").value = type;
-  const words = $("q").value.toLowerCase().trim();
-  const shown = all.filter((x) => (!type || x.type === type)
-    && [x.number, x.name, x.source, x.destination, typeName(x.type)].join(" ").toLowerCase().includes(words));
-  if ($("sort").value === "late") shown.sort((a, b) => (b.usual ?? -999) - (a.usual ?? -999));
-  $("train-count").textContent = shown.length ? t("count", { n: shown.length }) : t("no_match");
-  const running = new Map((state?.trains || []).filter((x) => x.live).map((x) => [x.number, x.delay]));
-  $("trains").replaceChildren(...shown.map((x) => {
-    const [h, m] = x.dep.split(":");
-    const days = x.days.length === 7 ? t("daily") : [...x.days].map((d) => TEXT[lang].weekdays[d]).join(", ");
-    const facts = [t("to_place", { a: x.source, b: x.destination }), days, t(x.halt ? "stops" : "passes")];
-    if (x.on_time !== null) facts.push(t("on_time_share", { p: Math.round(x.on_time) }));
-    const head = placed("summary", el("b", x.name), el("span", clock(h * 3600 + m * 60 - 19800)),
-      el("small", `${x.number} · ${typeName(x.type)}`), el("small", lateness(x.usual)));
-    if (running.has(x.number)) head.append(el("small", running.get(x.number) > 0 ? t("today_late", { m: running.get(x.number) }) : t("today_ok"), "tag live"));
-    return placed("li", placed("details", head, placed("ul", ...facts.map((f) => el("li", f)))));
-  }));
-}
-
-function bars(id, rows, most = Math.max(...rows.map((r) => r[1]), 1), unit = "min") {
-  $(id).replaceChildren(...rows.map(([label, value, note]) => {
+function bars(list, rows, most = Math.max(...rows.map((r) => r[1]), 1)) {
+  list.replaceChildren(...rows.map(([label, value, shown, note]) => {
     const fill = el("i");
     fill.style.width = `${Math.max(0, value) / most * 100}%`;
-    const li = placed("li", el("span", label), el("span", unit ? t(unit, { m: value }) : value), placed("div", fill));
-    if (note) li.append(el("small", note));
-    return li;
+    return el("li", [el("span", label), el("span", shown), el("div", fill), ...note ? [el("small", note)] : []]);
+  }));
+  return list;
+}
+
+// Trains
+function drawTrains() {
+  const everything = route().arg === "all";
+  press("which", everything ? "all" : "");
+  $("filters").hidden = !everything;
+  const live = new Map((state?.trains || []).map((x) => [x.number, x]));
+  let list = insights.trains;
+  if (everything) {
+    const words = $("q").value.toLowerCase().trim();
+    list = list.filter((x) => (!$("type").value || x.type === $("type").value)
+      && [x.number, x.name, x.source, x.destination, kind(x.type)].join(" ").toLowerCase().includes(words));
+  } else {
+    const known = new Map(list.map((x) => [x.number, x]));
+    list = [...live.values()].filter((x) => known.has(x.number)).map((x) => known.get(x.number));
+  }
+  $("train-count").textContent = list.length ? t("count", { n: list.length }) : t(everything ? "no_match" : "none_coming");
+  $("trains").replaceChildren(...list.map((x) => {
+    const [h, m] = x.dep.split(":");
+    const run = live.get(x.number);
+    const days = x.days.length === 7 ? t("daily") : t("runs", { d: [...x.days].map((d) => TEXT[lang].weekdays[d]).join(", ") });
+    const facts = [x.name, t("no", { n: x.number, x: kind(x.type) }), t(x.halt ? "stops" : "passes"), days, usual(x.usual)];
+    if (x.on_time !== null) facts.push(t("share", { p: Math.round(x.on_time) }));
+    const time = everything || !run ? h * 3600 + m * 60 - 19800 : run.dep;
+    const head = el("summary", [el("b", clock(time)), el("span", `${x.source} → ${x.destination}`), el("small", kind(x.type))]);
+    if (run) {
+      const how = !run.live ? t("not_started")
+        : `${t("on_way")}, ${run.delay > 0 ? t("late", { m: run.delay }) : run.delay < 0 ? t("early", { m: -run.delay }) : t("on_time")}`;
+      head.append(el("span", how, !run.live ? "tag plain" : run.delay > 10 ? "tag late" : "tag"));
+    } else {
+      head.append(el("small", usual(x.usual)));
+    }
+    return el("li", el("details", [head, el("ul", facts.map((f) => el("li", f)))]));
   }));
 }
 
-function drawRecord() {
-  const { trains, errors, week, past_days: past } = insights;
+// Questions
+function drawFacts() {
+  const { trains, errors, week, past_days: past, accuracy: taps, unscheduled } = insights;
   const known = trains.filter((x) => x.usual !== null);
+  const middle = known.length ? median(known.map((x) => x.usual)) : 0;
+  const min = (m) => t("min", { m });
   const groups = (key) => {
     const out = {};
     for (const x of known) (out[key(x)] ??= []).push(x.usual);
-    return Object.entries(out).map(([k, list]) => [k, median(list)]);
+    return Object.entries(out).map(([k, list]) => [k, median(list), min(median(list))]);
   };
-  const miss = (label, e) => tile(label, e.n ? t("min", { m: e.typical }) : "-", e.n ? t("miss_note", { c: e.within_10, n: e.n }) : t("no_data"));
-  const latest = past.find((d) => d.late !== null);
-  const days = week.map((d, i) => [total(d), i]).sort((a, b) => b[0] - a[0]);
-  const dayTile = (label, [m, i]) => tile(label, dayName(i), t("shut_total", { t: duration(m) }));
-  $("record-tiles").replaceChildren(
-    ...latest && known.length ? [tile(t("late_on", { d: clock(latest.start, { weekday: "long" }) }), t("min", { m: latest.late }), lateness(median(known.map((x) => x.usual))))] : [],
-    dayTile(t("busiest_day"), days[0]), dayTile(t("quietest_day"), days[6]),
-    miss(t("miss_live"), errors.live), miss(t("miss_table"), errors.timetable));
+  const most = (rows) => [...rows].sort((a, b) => b[1] - a[1]);
+  const list = (rows, max) => bars(el("ul", undefined, "bars"), rows, max);
+  const facts = [];
+  const add = (question, reply, ...more) => {
+    const section = el("section", [el("h3", t(question)), el("p", reply)]);
+    if (more.length) {
+      const summary = el("summary", t("more"));
+      summary.setAttribute("aria-label", `${t("more")}: ${t(question)}`);
+      section.append(el("details", [summary, ...more]));
+    }
+    facts.push(section);
+  };
 
-  const types = groups((x) => typeName(x.type)).sort((a, b) => b[1] - a[1]);
-  const times = groups((x) => Math.floor(parseInt(x.dep) / 3)).map(([k, m]) => [`${hourName(k * 3)} - ${hourName((k * 3 + 3) % 24)}`, m]);
-  if (types.length) {
-    $("say-type").textContent = t("say_latest", { a: types[0][0], b: types[types.length - 1][0] });
-    const worst = [...times].sort((a, b) => b[1] - a[1]);
-    $("say-time").textContent = t("say_latest", { a: worst[0][0], b: worst[worst.length - 1][0] });
-  }
-  bars("late-type", types);
-  bars("late-time", times);
-  const ranked = [...known].sort((a, b) => b.usual - a.usual).map((x) => [x.name, x.usual, x.number]);
-  bars("most-late", ranked.slice(0, 5));
-  bars("least-late", ranked.slice(-5).reverse(), Math.max(...ranked.map((r) => r[1]), 1));
+  const { live, timetable } = errors;
+  const checked = [];
+  if (live.n && timetable.n) checked.push(el("p", t("x_trust", { a: live.within_10, b: live.n, c: timetable.within_10, d: timetable.n })));
+  if (taps.taps) checked.push(el("p", t("x_taps", { c: taps.close, n: taps.taps })));
+  add("q_trust", live.n && timetable.n ? t("r_trust", { a: live.typical, b: timetable.typical }) : t("r_trust_none"), ...checked);
+
+  const last = past.find((d) => d.late !== null);
+  const table = el("table", [el("thead", el("tr", ["day", "seen", "typical", "very", "cancelled"].map((k) => {
+    const th = el("th", t(k));
+    th.scope = "col";
+    return th;
+  }))), el("tbody", past.map((d) => {
+    const th = el("th", clock(d.start, { weekday: "short", day: "numeric", month: "short" }));
+    th.scope = "row";
+    return el("tr", [th, ...[d.seen, d.late === null ? "-" : min(d.late), d.very_late, d.cancelled].map((v) => el("td", String(v)))]);
+  }))]);
+  const scroll = el("div", table, "scroll");
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
+  scroll.setAttribute("aria-label", t("q_late"));
+  add("q_late", last ? t("r_late", { d: clock(last.start, { weekday: "long" }), m: last.late, u: middle }) : t("r_late_none"), ...last ? [scroll] : []);
+
+  const days = week.map((d, i) => [dayName(i), total(d), duration(total(d))]);
+  const [worst, best] = [most(days)[0], most(days)[6]];
+  add("q_day", t("r_day", { a: worst[0], x: worst[2], b: best[0], y: best[2] }), list(days));
+
+  const times = [...Array(8)].map((_, i) => {
+    const m = Math.round(sum(week.map((d) => block(d.minutes, i * 3, i * 3 + 3))) / 7);
+    return [hours(i * 3, i * 3 + 3), m, t("min_hour", { m })];
+  });
+  add("q_time", t("r_time", { a: most(times)[0][0], m: most(times)[0][1] }), list(times, 60));
 
   const perWeek = {};
-  for (const x of trains) perWeek[typeName(x.type)] = (perWeek[typeName(x.type)] || 0) + x.days.length;
-  bars("week-types", Object.entries(perWeek).sort((a, b) => b[1] - a[1]), undefined, "");
-  const steps = [[-Infinity, 10, t("under", { m: 10 })], [10, 20, "10 - 19"], [20, 30, "20 - 29"], [30, 60, "30 - 59"], [60, Infinity, "60+"]];
-  bars("late-spread", steps.map(([from, to, label], i) =>
-    [i ? t("min", { m: label }) : label, known.filter((x) => x.usual >= from && x.usual < to).length]), undefined, "");
-  $("past").replaceChildren(...past.map((d) => {
-    const row = el("tr");
-    const day = el("th", clock(d.start, { weekday: "short", day: "numeric", month: "short" }));
-    day.scope = "row";
-    row.append(day, el("td", d.seen), el("td", d.late === null ? "-" : t("min", { m: d.late })), el("td", d.very_late), el("td", d.cancelled));
-    return row;
-  }));
-  const a = insights.accuracy;
-  $("accuracy").textContent = a.taps ? t("accuracy", { c: a.close, n: a.taps }) : t("accuracy_none");
+  for (const x of trains) perWeek[kind(x.type)] = (perWeek[kind(x.type)] || 0) + x.days.length;
+  const kinds = most(Object.entries(perWeek).map(([k, n]) => [k, n, t("a_week", { n })]));
+  add("q_kinds", t("r_kinds", { a: kinds[0][0], n: kinds[0][1] }), list(kinds));
+
+  if (known.length) {
+    const ranked = most(known.map((x) => [x.name, x.usual, min(x.usual)]));
+    add("q_who", t("r_who", { a: ranked[0][0], m: ranked[0][1] }),
+      el("h4", t("most_late")), list(ranked.slice(0, 5)), el("h4", t("least_late")), list(ranked.slice(-5).reverse(), ranked[0][1]),
+      el("h4", t("by_kind")), list(most(groups((x) => kind(x.type)))));
+    const when = groups((x) => Math.floor(parseInt(x.dep) / 3)).map(([k, ...rest]) => [hours(k * 3, k * 3 + 3), ...rest]);
+    add("q_when", t("r_when", { a: most(when)[0][0], m: most(when)[0][1] }), list(when));
+    const steps = [[-Infinity, 10, t("under", { m: 10 })], [10, 20, min("10 - 19")], [20, 30, min("20 - 29")], [30, 60, min("30 - 59")], [60, Infinity, min("60+")]];
+    add("q_how", t("r_how", { m: middle }), list(steps.map(([from, to, label]) => {
+      const n = known.filter((x) => x.usual >= from && x.usual < to).length;
+      return [label, n, t("trains_n", { n })];
+    })));
+  }
+  const goods = Object.entries(unscheduled).map(([h, d]) => el("p", t("x_goods", { h: hourName(h), d })));
+  add("q_goods", t("r_goods"), ...goods);
+  add("q_from", t("r_from"));
+  $("facts").replaceChildren(...facts);
 }
 
 async function show() {
@@ -353,6 +366,7 @@ async function show() {
     if (a.hash === `#${view}`) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
+  $("load-note").textContent = "";
   if (view === "now") return drawNow();
   if (!insights) {
     $("load-note").textContent = t("loading");
@@ -363,18 +377,45 @@ async function show() {
       return $("load-note").textContent = t("load_failed");
     }
     insights = data;
-    $("load-note").textContent = "";
     return show();
   }
-  ({ week: drawWeek, trains: drawTrains, record: drawRecord })[view]();
+  if (view === "trains") {
+    const type = $("type").value;
+    $("type").replaceChildren(new Option(t("all"), ""), ...[...new Set(insights.trains.map((x) => x.type))].map((x) => new Option(kind(x), x)));
+    $("type").value = type;
+  }
+  ({ trip: drawTrip, trains: drawTrains, facts: drawFacts })[view]();
 }
 
-for (const b of document.querySelectorAll("[data-kind]")) {
+const go = (hash) => { history.replaceState(null, "", hash); show(); };
+
+// Telling others: first what they see, then whether it just happened.
+let seeing = "";
+function askWhen() {
+  $("tell-ask").textContent = t(`ask_${seeing}`);
+  const [yes, no] = $("tell-when").querySelectorAll("button");
+  yes.textContent = t("yes_now");
+  no.textContent = t("no_before");
+}
+for (const b of $("tell-what").children) {
+  b.onclick = () => {
+    seeing = b.value;
+    press("tell-what", seeing);
+    $("thanks").textContent = "";
+    $("tell-when").hidden = false;
+    askWhen();
+    $("tell-when").querySelector("button").focus();
+  };
+}
+for (const b of $("tell-when").querySelectorAll("button")) {
   b.onclick = async () => {
     b.disabled = true;
-    const r = await post("api/report", { kind: b.dataset.kind });
-    $("thanks").textContent = t(r?.ok ? "thanks" : r?.status === 429 ? "too_soon" : "failed");
+    const just = { shut: "just_shut", open: "just_opened" }[seeing];
+    const r = await post("api/report", { kind: b.value === "just" ? just : seeing });
     b.disabled = false;
+    $("tell-when").hidden = true;
+    press("tell-what", "");
+    $("thanks").textContent = t(r?.ok ? "thanks" : r?.status === 429 ? "too_soon" : "failed");
     load(true);
   };
 }
@@ -426,12 +467,19 @@ $("stop").onclick = async () => {
 $("plan").onchange = (e) => { localStorage.plan = e.target.value; if (state) drawPlan(); };
 $("trip").value = localStorage.trip || "09:00";
 $("trip").onchange = () => { localStorage.trip = $("trip").value; drawTrip(); };
-$("q").oninput = $("sort").onchange = drawTrains;
-$("type").onchange = () => { history.replaceState(null, "", `#trains/${encodeURIComponent($("type").value)}`); drawTrains(); };
-$("lang").value = lang;
-$("lang").onchange = () => { localStorage.lang = lang = $("lang").value; drawText(); drawNow(); show(); };
+for (const [id, step] of [["earlier", -10], ["later", 10]]) {
+  $(id).onclick = () => {
+    const at = (minutes("trip") + step + 1440) % 1440;
+    $("trip").value = [Math.floor(at / 60), at % 60].map((n) => String(n).padStart(2, "0")).join(":");
+    $("trip").onchange();
+  };
+}
+$("day").onclick = (e) => { if (e.target.value) go(`#trip/${e.target.value}`); };
+$("which").onclick = (e) => { if (e.target.type) go(e.target.value ? "#trains/all" : "#trains"); };
+$("q").oninput = $("type").onchange = drawTrains;
+$("lang").onclick = (e) => { if (e.target.value) { localStorage.lang = lang = e.target.value; drawText(); drawNow(); show(); } };
 document.onvisibilitychange = () => { if (!document.hidden) load(); };
-// Moving focus only: #main in the address would change the view.
+// Moving focus only: #main in the address would change the page.
 document.querySelector(".skip").onclick = (e) => { e.preventDefault(); $("main").focus(); };
 window.onhashchange = () => { show(); scrollTo(0, 0); };
 
