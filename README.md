@@ -23,15 +23,10 @@ uv run pytest
 Settings, hosting, how it works and what is not yet proven: [`tracker/README.md`](tracker/README.md).
 Every push to `main` redeploys the live site.
 
-## What is in this repository
-
-| Path | What it is |
-|---|---|
-| `tracker/` | The live gate tracker |
-| `apps/`, `firmware/`, `sensors/`, `infra/`, `scripts/`, `data/`, `claude.md`, `Makefile`, `docker-compose*.yml`, `.env.example` | The older GateSense app. Not in use, and the tracker needs none of it. See [`apps/README.md`](apps/README.md) |
-
 ## License & credits
 
 Code: MIT. Train data: RailRadar. The page font is Geist, under
-[its own license](tracker/tracker/static/geist-LICENSE.txt). Credits for the older
-app are in [`apps/README.md`](apps/README.md).
+[its own license](tracker/tracker/static/geist-LICENSE.txt).
+
+The older GateSense app was removed on 2026-12-27. Its last version is at commit
+[`eec3630`](https://github.com/Jayanth-reflex/gatesense/tree/eec363049ebdaf660f6c156d6c9c12e971453ac1).

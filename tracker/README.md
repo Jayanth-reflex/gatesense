@@ -1,8 +1,7 @@
 # Bolarum gate tracker
 
 Forecasts when the railway gate at Bolarum (LC-250) will shut, from live train
-data and people's reports. It replaces the older app in this repository and
-shares no code with it.
+data and people's reports.
 
 Live: https://bolarum-gate.vercel.app
 
