@@ -27,13 +27,13 @@ says "Not sure" and shows no trains. It never falls back to made-up data.
 | `PUSH_CONTACT` | mailto:admin@example.com | Contact sent to push services. Set your own |
 | `FORWARDED_ALLOW_IPS` | 127.0.0.1 | Address of your reverse proxy. If wrong, all visitors look like one person and share one report limit |
 
-The page has four views: Now, Plan, Trains and Analytics. Its layout
+The page has four views: Gate now, My trip, Trains and Questions. Its layout
 follows Vercel's [Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines).
 
 The feed is called only while someone has the page open or has alerts on.
 Requests are released day by day (about 16 a day on the free plan, unused ones
 carry over within the month), so one busy day cannot use up the month. When they
-run out the page says "Not sure" until the next day. The timetable is read once
+run out the page says "We can't tell" until the next day. The timetable is read once
 a week.
 
 Run one worker only. Browser alerts need HTTPS (or localhost).
