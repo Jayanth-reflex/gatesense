@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 """
 FRESH_S = 900
 SAME_RUN_S = 6 * 3600
+BOARD_BACK_S = 2 * 3600  # the board may drop trains scheduled longer ago than this, even if they are still to come
 MIN_RUNS = 5
 MIN_SAMPLES = 10
 
@@ -85,11 +86,14 @@ class Store:
         usual = self.usual_delays()
         out = []
         seen: dict[str, list[int]] = {}
+        board_at = int(self.get("board_at"))
         for r in self.db.execute("SELECT * FROM runs WHERE dep >= ?", (start - 86400,)).fetchall():
             late = usual.get(r["number"])
             seen.setdefault(r["number"], []).append(r["sched"])
             if r["cancelled"]:
                 continue
+            if r["updated"] < board_at < r["arr"] and r["sched"] > board_at - BOARD_BACK_S:
+                continue  # gone from the newest board, so it passed earlier than expected
             known = r["live"] or r["delay_min"]  # a train still waiting at its origin can already be late
             shift = 0 if known else (late or 0) * 60
             out.append(Train(
