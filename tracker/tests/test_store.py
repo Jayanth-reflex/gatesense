@@ -76,6 +76,11 @@ def test_departed_train_uses_its_real_departure():
     assert row["dep"] == NOON + 4675 and row["live"]
 
 
+def test_empty_board_is_an_error():
+    with pytest.raises(ValueError):
+        parse_board({"trains": []})
+
+
 def test_stale_feed_is_not_ok(store):
     store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
     assert not store.feed_ok(NOON)
