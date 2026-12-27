@@ -1,3 +1,4 @@
+from tracker import gate
 from tracker.gate import Report, Train, forecast, judge, status
 
 T = 1_800_000_000
@@ -58,3 +59,10 @@ def test_reports_are_scored_against_the_forecast():
     assert (r["error_s"], r["sample_s"]) == (20, 140)
     assert judge(T + 5000, "shut", closures)["unscheduled"]
     assert not judge(T + 5000, "open", closures)["unscheduled"]
+
+
+def test_usual_day_counts_minutes_per_hour_and_finds_clear_times():
+    hour = 3600
+    day = gate.usual_day([gate.Closure(9 * hour + 3300, 10 * hour + 300, False)], 0)
+    assert day["closures"] == 1 and day["minutes"][9] == 5 and day["minutes"][10] == 5
+    assert day["gaps"] == [{"from": 6 * hour, "to": 9 * hour + 3300}, {"from": 10 * hour + 300, "to": 22 * hour}]

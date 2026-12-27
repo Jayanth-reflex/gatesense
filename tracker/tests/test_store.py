@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from tracker.feed import IST, parse_board, parse_timetable
+from tracker.feed import IST, parse_board, parse_history, parse_timetable
 from tracker.gate import Report
 from tracker.store import Store
 
@@ -118,3 +118,46 @@ def test_unscheduled_counts_days_not_reports(store):
     for at in (NOON, NOON + 60, NOON + 86400):
         store.add_report(Report(at, "shut", "a", "a"), judged)
     assert store.unscheduled_by_hour(NOON + 90000) == {12: 2}
+
+
+def halt(code, day, arr, dep, delay):
+    return {"stationCode": code, "day": day, "scheduledArrival": arr, "scheduledDeparture": dep,
+            "arrivalDelayMinutes": delay, "departureDelayMinutes": delay}
+
+
+def test_history_of_a_passing_train_comes_from_the_stops_around_it():
+    data = {"summary": {"punctualityPercentage": 25}, "route": [
+        halt("A", 1, "22:00", "22:05", 90), halt("B", 1, "23:50", "23:55", 10), halt("C", 2, "00:30", "00:35", 20)]}
+    assert parse_history(data, "BMO", 2, "00:10") == {"delay": 15, "on_time": 25}
+    assert parse_history(data, "B", 1, "23:55")["delay"] == 10
+    assert parse_history({"route": []}, "BMO", 1, "10:00") == {"delay": None, "on_time": None}
+
+
+def test_half_the_past_average_is_added_until_enough_runs_are_seen(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    store.save_history("1", {"delay": 30, "on_time": None}, NOON)
+    (t,) = store.trains(NOON, NOON + 7200, NOON)
+    assert t.usual_delay_min == 30 and t.dep == NOON + 3660 + 900
+
+
+def test_forecasts_are_scored_against_the_real_departure(store):
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T13:20:00+05:30", 20)]}), NOON)
+    left = board_item("1", "2026-12-23T13:20:00+05:30", 20, "departed")
+    left["live"]["departedAt"] = "2026-12-23T13:26:00+05:30"
+    store.save_board(parse_board({"trains": [left]}), NOON + 5400)
+    assert store.forecast_errors()["live"] == {"n": 1, "typical": 6, "within_10": 1}
+    (day,) = store.past_days(NOON + 7200)
+    assert day["seen"] == 1 and day["late"] == 20
+
+
+def test_an_older_board_does_not_replace_a_newer_one(store):
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T13:30:00+05:30", 30)]}), NOON)
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T13:10:00+05:30", 10)]}), NOON - 600)
+    assert store.trains(NOON, NOON + 7200, NOON)[0].delay_min == 30
+
+
+def test_tables_missing_from_an_old_save_are_added(store):
+    old = Store(":memory:")
+    old.db.execute("DROP TABLE history")
+    store.load(old.dump())
+    assert store.delays() == {}

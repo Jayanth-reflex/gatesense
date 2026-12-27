@@ -2,81 +2,147 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Bolarum gate</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
-<meta name="theme-color" content="#10312b">
+<link rel="preload" href="geist.woff2" as="font" type="font/woff2" crossorigin>
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip" href="#main" data-t="skip"></a>
 <header>
   <div><h1 data-t="title"></h1><p data-t="place"></p></div>
-  <select id="lang" aria-label="Language">
+  <select id="lang" name="lang" aria-label="Language" autocomplete="off" translate="no">
     <option value="en">English</option><option value="te">తెలుగు</option><option value="hi">हिन्दी</option>
   </select>
 </header>
-<main>
-  <section id="status" data-state="not_sure" aria-live="polite">
-    <p id="headline"></p>
-    <p id="basis"></p>
-    <p id="next"></p>
-    <p id="updated"></p>
-  </section>
+<nav id="nav">
+  <a href="#now" data-t="nav_now"></a><a href="#week" data-t="nav_week"></a>
+  <a href="#trains" data-t="nav_trains"></a><a href="#record" data-t="nav_record"></a>
+</nav>
+<main id="main" tabindex="-1">
+<p id="load-note" role="status"></p>
 
-  <section>
-    <h2 data-t="tell"></h2>
-    <div class="reports">
-      <button data-kind="just_shut" data-t="just_shut"></button>
-      <button data-kind="just_opened" data-t="just_opened"></button>
-      <button data-kind="shut" data-t="is_shut"></button>
-      <button data-kind="open" data-t="is_open"></button>
-    </div>
-    <p id="thanks" role="status"></p>
-  </section>
+<div class="view" id="view-now">
+  <div class="col">
+    <section id="status" data-state="loading" aria-live="polite">
+      <svg class="gate" viewBox="0 0 120 80" aria-hidden="true">
+        <path d="M8 74h104" class="ground"/><path d="M22 74V34" class="post"/>
+        <g class="arm"><path d="M22 40h88"/><path d="M40 40h12M64 40h12M88 40h12" class="stripe"/></g>
+        <circle cx="22" cy="40" r="6" class="post-top"/>
+      </svg>
+      <p id="headline"></p>
+      <p id="next"></p>
+      <p id="basis"></p>
+      <p id="updated"></p>
+    </section>
 
-  <section>
-    <h2 data-t="two_hours"></h2>
-    <div id="strip" aria-hidden="true"></div>
-    <div id="ticks" aria-hidden="true"></div>
-    <p id="gaps"></p>
-    <ul id="closures"></ul>
-  </section>
+    <section>
+      <h2 id="plan-title" data-t="plan"></h2>
+      <div class="chips" id="plan" role="radiogroup" aria-labelledby="plan-title"></div>
+      <div id="verdict" aria-live="polite"><strong></strong><p></p></div>
+    </section>
 
-  <section id="alert-section">
-    <h2 data-t="alerts"></h2>
-    <p id="push-off" data-t="push_off" hidden></p>
-    <form id="alerts">
-      <button type="button" id="wait" data-t="wait"></button>
-      <fieldset><legend data-t="days"></legend><div id="days"></div></fieldset>
-      <div class="row">
-        <label><span data-t="from"></span> <input type="time" id="from" value="08:00" required></label>
-        <label><span data-t="to"></span> <input type="time" id="to" value="10:00" required></label>
+    <section>
+      <h2 data-t="tell"></h2>
+      <div class="reports">
+        <button data-kind="just_shut" data-t="just_shut"></button>
+        <button data-kind="just_opened" data-t="just_opened"></button>
+        <button data-kind="shut" data-t="is_shut"></button>
+        <button data-kind="open" data-t="is_open"></button>
       </div>
-      <button type="submit" data-t="save"></button>
-      <button type="button" id="stop" class="quiet" data-t="stop"></button>
-      <p id="alert-note" role="status"></p>
-    </form>
-  </section>
+      <p id="thanks" role="status"></p>
+    </section>
+  </div>
 
+  <div class="col">
+    <section>
+      <h2 data-t="two_hours"></h2>
+      <div id="strip" aria-hidden="true"></div>
+      <div id="ticks" aria-hidden="true"></div>
+      <p class="note legend" aria-hidden="true"><i></i><span data-t="key_shut"></span><i class="maybe"></i><span data-t="key_maybe"></span></p>
+      <p id="gaps"></p>
+      <ul id="closures"></ul>
+    </section>
+
+    <section id="alert-section" hidden>
+      <h2 data-t="alerts"></h2>
+      <p id="push-off" data-t="push_off" hidden></p>
+      <form id="alerts" autocomplete="off">
+        <button type="button" id="wait" data-t="wait"></button>
+        <fieldset><legend data-t="days"></legend><div id="days"></div></fieldset>
+        <div class="row">
+          <label><span data-t="from"></span> <input type="time" id="from" name="from" value="08:00" required></label>
+          <label><span data-t="to"></span> <input type="time" id="to" name="to" value="10:00" required></label>
+        </div>
+        <button type="submit" data-t="save"></button>
+        <button type="button" id="stop" class="quiet" data-t="stop"></button>
+        <p id="alert-note" role="status"></p>
+      </form>
+    </section>
+
+    <section>
+      <h2 data-t="board"></h2>
+      <ul id="coming" class="rows"></ul>
+    </section>
+  </div>
+</div>
+
+<div class="view wide" id="view-week" hidden>
   <section>
-    <h2 data-t="pattern"></h2>
-    <select id="day" aria-label="Day"></select>
-    <ol id="hours"></ol>
-    <p class="note" data-t="pattern_note"></p>
+    <h2 data-t="week"></h2>
+    <p class="note" data-t="week_note"></p>
+    <div id="heat"></div>
   </section>
+  <h2 id="day-title"></h2>
+  <dl class="tiles" id="day-tiles"></dl>
+  <div class="pair">
+    <section>
+      <h2 data-t="by_hour"></h2>
+      <p id="hour-readout" aria-live="polite"></p>
+      <div id="hours" class="columns"></div>
+      <div class="axis" id="hour-axis" aria-hidden="true"></div>
+    </section>
+    <section>
+      <h2 data-t="clear_times"></h2>
+      <p class="note" data-t="clear_note"></p>
+      <ul id="day-gaps" class="rows"></ul>
+    </section>
+  </div>
+</div>
 
+<div class="view wide" id="view-trains" hidden>
+  <div class="filters">
+    <label><span data-t="search"></span><input type="search" id="q" name="q" autocomplete="off" spellcheck="false"></label>
+    <label><span data-t="kind"></span><select id="type" name="type" autocomplete="off"></select></label>
+    <label><span data-t="sort"></span><select id="sort" name="sort" autocomplete="off"></select></label>
+  </div>
   <section>
-    <h2 data-t="board"></h2>
-    <div class="scroll"><table>
-      <thead><tr><th data-t="train"></th><th data-t="leaves"></th><th data-t="delay"></th><th data-t="usual"></th></tr></thead>
-      <tbody id="trains"></tbody>
-    </table></div>
+    <p id="train-count" class="note" role="status"></p>
+    <ul id="trains" class="rows"></ul>
   </section>
+</div>
 
+<div class="view wide" id="view-record" hidden>
+  <dl class="tiles" id="record-tiles"></dl>
+  <div class="pair">
+    <section><h2 data-t="late_by_type"></h2><p class="note" data-t="average_note"></p><ul id="late-type" class="bars"></ul></section>
+    <section><h2 data-t="late_by_time"></h2><p class="note" data-t="average_note"></p><ul id="late-time" class="bars"></ul></section>
+    <section><h2 data-t="most_late"></h2><ul id="most-late" class="bars"></ul></section>
+    <section><h2 data-t="least_late"></h2><ul id="least-late" class="bars"></ul></section>
+  </div>
+  <section><h2 data-t="past_days"></h2><p class="note" data-t="past_note"></p>
+    <div class="scroll"><table><thead><tr>
+      <th data-t="day"></th><th data-t="seen"></th><th data-t="typical_late"></th><th data-t="very_late"></th><th data-t="cancelled"></th>
+    </tr></thead><tbody id="past"></tbody></table></div>
+  </section>
   <p id="accuracy" class="note"></p>
-  <p class="note"><strong data-t="obey"></strong> <span data-t="disclaimer"></span></p>
+</div>
 </main>
+<footer class="note"><strong data-t="obey"></strong> <span data-t="disclaimer"></span></footer>
 <script src="text.js"></script>
 <script src="app.js"></script>
 </body>
