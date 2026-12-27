@@ -47,6 +47,21 @@ def test_cancelled_train_is_removed(store):
     assert store.trains(NOON, NOON + 7200, NOON) == []
 
 
+def test_train_that_left_the_board_early_is_dropped(store):
+    item = {"trains": [board_item("1", "2026-12-23T13:21:00+05:30", 20)]}
+    store.save_board(parse_board(item), NOON)
+    store.set("board_at", NOON)
+    assert len(store.trains(NOON, NOON + 7200, NOON)) == 1
+    store.set("board_at", NOON + 4200)  # 13:10, a newer board without it
+    assert store.trains(NOON + 4200, NOON + 7200, NOON + 4200) == []
+
+
+def test_very_late_train_missing_from_the_board_is_kept(store):
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T15:00:00+05:30", 178)]}), NOON)
+    store.set("board_at", NOON + 9000)  # 14:30, over 2 hours after it was due
+    assert len(store.trains(NOON + 9000, NOON + 14400, NOON + 9000)) == 1
+
+
 def test_usual_delay_fills_in_without_live_data(store):
     store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
     for d in range(18, 23):
@@ -74,6 +89,11 @@ def test_departed_train_uses_its_real_departure():
     item["live"]["departedAt"] = "2026-12-23T13:17:55+05:30"
     (row,) = parse_board({"trains": [item]})
     assert row["dep"] == NOON + 4675 and row["live"]
+
+
+def test_empty_board_is_an_error():
+    with pytest.raises(ValueError):
+        parse_board({"trains": []})
 
 
 def test_stale_feed_is_not_ok(store):

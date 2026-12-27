@@ -59,6 +59,9 @@ def parse_timetable(data: dict) -> list[dict]:
 
 
 def parse_board(data: dict) -> list[dict]:
+    if not data["trains"]:
+        # Ten hours at Bolarum are never without trains. Taken as real, this would show "No train due".
+        raise ValueError("empty board")
     rows = []
     for item in data["trains"]:
         train, live = item["train"], item["live"]
