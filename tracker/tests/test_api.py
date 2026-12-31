@@ -156,11 +156,14 @@ def test_recording_runs_once_a_day_and_leaves_requests_for_visitors(client, stor
 
 def test_recording_spreads_over_days_then_trains():
     day = 86400
-    runs = [{"number": n, "started": str(d), "sched": d * day} for n in "abc" for d in range(1, 4)]
+    runs = [{"number": n, "started": str(d), "sched": d * day, "delay_min": 0, "cancelled": False}
+            for n in "abc" for d in range(1, 4)]
     picked = record.choose(runs, [runs[0]], 5)  # train a on day 1 is saved
     assert runs[0] not in picked and len({(r["number"], r["started"]) for r in picked}) == 5
     assert sorted(r["sched"] // day for r in [runs[0]] + picked) == [1, 1, 2, 2, 3, 3]
     assert {r["number"] for r in picked[:2]} == {"b", "c"}
+    empty = [r | {"delay_min": None} for r in runs[:2]]  # train a never has an answer
+    assert {r["number"] for r in record.choose(runs, empty, 9)} == {"b", "c"}
 
 
 def test_checking_a_report_keeps_the_run_and_never_asks_twice(client, store, monkeypatch):

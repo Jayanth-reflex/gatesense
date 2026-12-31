@@ -29,6 +29,7 @@ MUCH_LATER_MIN = 15
 OLD_DATA = 2025  # runs before this year are from another timetable, so they are compared only with each other
 OWN_RUNS = 5  # with fewer runs of its own, a train is compared with RailRadar's average
 DAY_RUNS = 5  # a day with fewer runs says little
+EMPTY_RUNS = 2  # RailRadar has no times for some special trains. After this many empty answers, stop asking
 CLEAR_DAYS, CLEAR_Z = 4, 3
 
 
@@ -36,7 +37,10 @@ def choose(runs: list[dict], saved: list[dict], n: int) -> list[dict]:
     """The n runs to look up, spread evenly over days first and trains second."""
     day = lambda r: datetime.fromtimestamp(r["sched"], IST).date()
     have = {(r["number"], r["started"]) for r in saved}
-    left = [r for r in runs if (r["number"], r["started"]) not in have]
+    empty = Counter(r["number"] for r in saved if r["delay_min"] is None and not r["cancelled"])
+    known = {r["number"] for r in saved if r["delay_min"] is not None}
+    skip = {number for number, n in empty.items() if n >= EMPTY_RUNS} - known
+    left = [r for r in runs if (r["number"], r["started"]) not in have and r["number"] not in skip]
     random.shuffle(left)  # so a train is not always looked up on the same weekday
     days, trains = Counter(map(day, saved)), Counter(r["number"] for r in saved)
     out = []
