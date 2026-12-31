@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import alerts, copy_blob, gate
+from . import alerts, gate
 from .feed import IST, RailRadar
 from .store import Store, connect
 
@@ -137,9 +137,6 @@ async def lifespan(app: FastAPI):
     core = app.state.core = App(os.environ["POSTGRES_URL"], feed)
     with connect(core.url) as store:
         store.create_tables()
-        token = os.environ.get("BLOB_READ_WRITE_TOKEN")
-        if token and os.environ.get("VERCEL_ENV") == "production":
-            copy_blob.copy(store, token, httpx.Client(timeout=30))
     if HOSTED:
         app.state.push_key = None  # alerts need a server that keeps running
         yield
