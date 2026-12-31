@@ -2,9 +2,9 @@ from datetime import datetime
 
 import pytest
 
-from tracker.feed import IST, parse_board, parse_history, parse_timetable
+from tracker.feed import IST, parse_actual, parse_board, parse_history, parse_timetable
 from tracker.gate import Report
-from tracker.store import connect
+from tracker.store import SCHEMA, connect
 
 NOON = int(datetime(2026, 12, 23, 12, tzinfo=IST).timestamp())  # a Wednesday
 
@@ -60,7 +60,7 @@ def test_very_late_train_missing_from_the_board_is_kept(store):
 def test_usual_delay_fills_in_without_live_data(store):
     store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
     for d in range(18, 23):
-        store.save_board(parse_board({"trains": [board_item("1", f"2026-12-{d}T13:16:00+05:30", 15)]}), NOON)
+        store.save_board(parse_board({"trains": [board_item("1", f"2026-12-{d}T13:16:00+05:30", 15)]}), NOON - (23 - d) * 86400)
     (t,) = store.trains(NOON, NOON + 7200, NOON)
     assert not t.live and t.usual_delay_min == 15 and t.dep == NOON + 3660 + 900
     # The board listing it without live data must not lose or double the usual delay.
@@ -98,18 +98,32 @@ def test_stale_feed_is_not_ok(store):
     assert store.feed_ok(NOON) and not store.feed_ok(NOON + 901)
 
 
-def test_timing_is_learned_after_ten_live_samples(store):
-    judged = {"error_s": -60, "sample_s": 240, "live": True, "unscheduled": False}
-    for i in range(9):
+def test_timing_is_learned_from_the_real_times_of_trains(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    judged = {"error_s": -60, "number": "1", "sched": NOON + 3660, "live": True, "unscheduled": False}
+    now = NOON + 9000
+    for i in range(6):
         store.add_report(Report(NOON + i, "just_shut", "a", "a"), judged)
-    assert store.timings() == (180, 120)
-    store.add_report(Report(NOON + 9, "just_shut", "a", "a"), judged)
-    assert store.timings() == (240, 120)
-    assert store.accuracy(NOON + 10) == {"taps": 10, "close": 10}
+        due = store.report_due(now)
+        assert due["number"] == "1" and store.timings() == (180 if i < 5 else 210, 60)
+        store.check_report(due["id"], (NOON + i + 240, NOON + i + 300) if i < 5 else (NOON + 9000, NOON + 9060))
+    assert store.report_due(now) is None
+    assert store.timings() == (210, 60)  # five guesses of 180 and five reports of 240. The sixth was not that train
+    assert store.accuracy(NOON + 10) == {"taps": 6, "close": 6}
+
+
+def test_a_report_of_opening_is_timed_from_when_the_train_is_off_the_gate(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    judged = {"error_s": 0, "number": "1", "sched": NOON + 3660, "live": True, "unscheduled": False}
+    for south, sample in ((False, 120), (True, 20)):
+        store.save_history("1", {"delay": 0, "on_time": None, "past": [[60, 0]], "south": south}, NOON)
+        store.add_report(Report(NOON + 3720, "just_opened", "a", "a"), judged)
+        store.check_report(store.report_due(NOON + 12000)["id"], (NOON + 3600, NOON + 3700))
+        assert store.db.execute("SELECT sample_s FROM reports ORDER BY id DESC").fetchone()["sample_s"] == sample
 
 
 def test_unscheduled_counts_days_not_reports(store):
-    judged = {"error_s": None, "sample_s": None, "live": None, "unscheduled": True}
+    judged = {"error_s": None, "number": None, "sched": None, "live": None, "unscheduled": True}
     for at in (NOON, NOON + 60, NOON + 86400):
         store.add_report(Report(at, "shut", "a", "a"), judged)
     assert store.unscheduled_by_hour(NOON + 90000) == {12: 2}
@@ -123,16 +137,45 @@ def halt(code, day, arr, dep, delay):
 def test_history_of_a_passing_train_comes_from_the_stops_around_it():
     data = {"summary": {"punctualityPercentage": 25}, "route": [
         halt("A", 1, "22:00", "22:05", 90), halt("B", 1, "23:50", "23:55", 10), halt("C", 2, "00:30", "00:35", 20)]}
-    assert parse_history(data, "BMO", 2, "00:10") == {"delay": 15, "on_time": 25}
+    h = parse_history(data, "BMO", 2, "00:10")
+    assert (h["delay"], h["on_time"], h["south"]) == (15, 25, None)
+    assert h["past"] == [[125, 90], [20, 10], [0, 15]]
     assert parse_history(data, "B", 1, "23:55")["delay"] == 10
-    assert parse_history({"route": []}, "BMO", 1, "10:00") == {"delay": None, "on_time": None}
+    assert parse_history({"route": []}, "BMO", 1, "10:00") == {
+        "delay": None, "on_time": None, "past": [], "south": None}
 
 
-def test_half_the_past_average_is_added_until_enough_runs_are_seen(store):
+def test_direction_comes_from_the_stops_next_to_bolarum():
+    a, b = halt("GDPL", 1, "09:50", "09:51", 0), halt("BOZ", 1, "10:05", "10:06", 0)
+    assert parse_history({"route": [a, b]}, "BMO", 1, "10:00")["south"] is True
+    a, b = halt("BOZ", 1, "09:50", "09:51", 0), halt("GDPL", 1, "10:05", "10:06", 0)
+    assert parse_history({"route": [a, b]}, "BMO", 1, "10:00")["south"] is False
+
+
+def test_actual_times_of_a_past_run():
+    stop = {"stationCode": "BMO", "actualArrival": "2026-12-23T13:00:00+05:30"}
+    assert parse_actual({"route": [stop]}, "BMO") is None
+    stop["actualDeparture"] = "2026-12-23T13:02:00+05:30"
+    assert parse_actual({"route": [stop]}, "BMO") == (NOON + 3600, NOON + 3720)
+
+
+def test_the_past_average_is_added_without_live_data(store):
     store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
     store.save_history("1", {"delay": 30, "on_time": None}, NOON)
     (t,) = store.trains(NOON, NOON + 7200, NOON)
-    assert t.usual_delay_min == 30 and t.dep == NOON + 3660 + 900
+    assert t.usual_delay_min == 30 and t.dep == NOON + 3660 + 1800
+
+
+def test_databases_made_before_the_new_columns_get_them(url):
+    with connect(url) as store:
+        store.db.execute(SCHEMA)
+        store.db.execute("INSERT INTO history VALUES ('1', 30, 40, 1)")
+        store.create_tables()
+        store.create_tables()
+        store.save_history("1", {"delay": 20, "on_time": None, "past": [[60, 0]], "south": False}, NOON)
+        assert store.db.execute("SELECT past FROM history").fetchone()["past"] == [[60, 0]]
+        store.save_history("1", {"delay": None, "on_time": None, "past": [], "south": None}, NOON)
+        assert store.db.execute("SELECT south FROM history").fetchone()["south"] is False
 
 
 def test_forecasts_are_scored_against_the_real_departure(store):

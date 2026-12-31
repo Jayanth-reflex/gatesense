@@ -24,11 +24,11 @@ class FakeFeed:
         self.calls += 1
         now = main.now_s()
         return [{"number": "1", "name": "Here", "sched": now, "arr": now, "dep": now + 60,
-                 "delay_min": 0, "live": True, "cancelled": False, "left": False}]
+                 "delay_min": 0, "live": True, "cancelled": False, "left": False, "here": True}]
 
     async def history(self, train, station):
         self.calls += 1
-        return {"delay": 20, "on_time": 40.0}
+        return {"delay": 20, "on_time": 40.0, "past": [[60, 5], [0, 20]], "south": True}
 
 
 @pytest.fixture
@@ -51,6 +51,7 @@ def test_feed_drives_status_and_is_not_called_again_too_soon(client):
     feed = main.app.state.core.feed = FakeFeed()
     s = client.get("/api/state").json()
     assert s["status"]["state"] == "likely_shut" and s["closures"][0]["trains"] == ["Here"]
+    assert len(s["chance"]) == 61 and s["chance"][0] == 1 and s["chance"][60] == 0
     client.get("/api/state")
     assert feed.calls == 2
 
@@ -109,7 +110,7 @@ def test_seed_loads_once_and_never_replaces_newer_runs(client, store, monkeypatc
     monkeypatch.undo()
     core = main.app.state.core
     core._seed(store)
-    assert store.get("seeded") == "1" and len(store.delays()) > 90
+    assert store.get("seeded") == main.SEED_VERSION and len(store.delays()) > 90
     assert store.forecast_errors()["timetable"]["n"] > 0
 
 

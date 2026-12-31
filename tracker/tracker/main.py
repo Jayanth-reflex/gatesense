@@ -34,13 +34,22 @@ CONTACT = os.environ.get("PUSH_CONTACT", "mailto:admin@example.com")
 REPORT_EVERY_S = 60
 TIMETABLE_DAYS = 7
 HISTORY_DAYS = 30
-HISTORY_RESERVE = 30  # past averages use only requests the live board can spare
+HISTORY_RESERVE = 30  # past data uses only requests the live board can spare
+FAST_INTERVAL_S = 300  # when more than FAST_RESERVE requests are left
+FAST_RESERVE = 50
 SEED = Path(__file__).parent / "seed.json"  # boards of 2026-12-26 and 27, and past averages
+SEED_VERSION = "2"  # 2 added how the delay builds up along each route
 AHEAD_S = 8 * 3600
+CHANCE_MIN = 60
 
 
 def now_s() -> int:
     return int(time.time())
+
+
+def started(report: dict) -> str:
+    """The day the train of a report left its first station."""
+    return str(datetime.fromtimestamp(report["sched"], IST).date() - timedelta(days=report["day"] - 1))
 
 
 class App:
@@ -55,13 +64,15 @@ class App:
         async with self.lock:
             now = now_s()
             with connect(self.url) as store:
-                if now - int(store.get("tried_at")) < FEED_INTERVAL_S:
-                    return
                 left = self._requests_left(store, now)
+                gap = min(FEED_INTERVAL_S, FAST_INTERVAL_S) if left > FAST_RESERVE else FEED_INTERVAL_S
+                if now - int(store.get("tried_at")) < gap:
+                    return
                 old = now - int(store.get("timetable_at")) > TIMETABLE_DAYS * 86400 or not store.all_trains()
-                train = store.history_due(now - HISTORY_DAYS * 86400)
-            timetable = board = past = None
-            used = 0
+                report = store.report_due(now)
+                train = None if report else store.history_due(now - HISTORY_DAYS * 86400)
+            timetable = board = past = actual = None
+            used, checked = 0, False
             try:
                 if old and used < left:
                     used += 1
@@ -72,6 +83,10 @@ class App:
                 if train and left - used > HISTORY_RESERVE:
                     used += 1
                     past = await self.feed.history(train, STATION)
+                if report and left - used > HISTORY_RESERVE:
+                    used += 1
+                    actual = await self.feed.actual(report["number"], started(report), STATION)
+                    checked = True
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 log.warning("train feed failed: %r", e)
             if not used:
@@ -89,17 +104,21 @@ class App:
                     store.set("board_at", now)
                 if past is not None:
                     store.save_history(train["number"], past, now)
+                if checked:
+                    store.check_report(report["id"], actual)
 
     def _seed(self, store: Store) -> None:
         """Start with the past data collected before the tracker kept its own."""
-        if STATION != "BMO" or store.get("seeded") != "0" or not SEED.exists():
+        done = store.get("seeded")
+        if STATION != "BMO" or done == SEED_VERSION or not SEED.exists():
             return
         seed = json.loads(SEED.read_text())
         for number, h in seed["history"].items():
             store.save_history(number, h, seed["history_at"])
-        for b in seed["boards"]:
-            store.save_board(b["rows"], b["at"])
-        store.set("seeded", 1)
+        if done == "0":
+            for b in seed["boards"]:
+                store.save_board(b["rows"], b["at"])
+        store.set("seeded", SEED_VERSION)
 
     def _month(self, now: int) -> str:
         return "requests:" + datetime.fromtimestamp(now, IST).strftime("%Y-%m")
@@ -111,7 +130,10 @@ class App:
         return released - int(store.get(self._month(now)))
 
     def closures(self, store: Store, now: int) -> list[gate.Closure]:
-        return gate.forecast(store.trains(now - 3600, now + AHEAD_S, now), *store.timings())
+        return gate.forecast(self.trains(store, now), *store.timings())
+
+    def trains(self, store: Store, now: int) -> list[gate.Train]:
+        return store.trains(now - 3600, now + AHEAD_S, now)
 
     async def alert_loop(self, key) -> None:
         while True:
@@ -164,11 +186,12 @@ async def state(response: Response):
     await core.refresh()
     now = now_s()
     with connect(core.url) as store:
-        closures = core.closures(store, now)
+        around, timings = core.trains(store, now), store.timings()
+        closures = gate.forecast(around, *timings)
         ok = store.feed_ok(now)
         updated = int(store.get("board_at"))
         reports = store.reports_since(now - gate.REPORT_TTL_S)
-        trains = store.trains(now, now + AHEAD_S, now)
+        trains = [t for t in around if t.dep >= now]
     # Vercel answers most visitors from this copy. The page adds its age to "now".
     # Browsers get no copy: they would show an old forecast when the signal drops.
     response.headers["Cache-Control"] = "no-store"
@@ -178,9 +201,11 @@ async def state(response: Response):
         "feed": {"ok": ok, "updated": updated},
         "status": gate.status(now, reports, closures, ok),
         "closures": [{
-            "shut": c.shut, "open": c.open, "spread": c.spread, "live": c.live,
+            "shut": c.shut, "open": c.open, "live": c.live,
             "trains": [t.name for t in c.trains],
         } for c in closures if c.open > now],
+        # For each of the next minutes, how likely the gate is shut.
+        "chance": [round(gate.chance_shut(now + m * 60, now, around, *timings), 2) for m in range(CHANCE_MIN + 1)],
         "trains": [{
             "number": t.number, "name": t.name, "sched": t.sched, "dep": t.dep, "live": t.live,
             "delay": t.delay_min, "usual": t.usual_delay_min,

@@ -48,9 +48,13 @@ const kind = (type) => TEXT[lang][`k_${type}`] || type;
 const joined = (closures) => closures.reduce((out, c) => {
   const last = out[out.length - 1];
   if (!last || c.shut - last.open >= 300) return [...out, { ...c }];
-  Object.assign(last, { open: c.open, spread: Math.max(last.spread, c.spread), live: last.live && c.live, trains: [...last.trains, ...c.trains] });
+  Object.assign(last, { open: c.open, live: last.live && c.live, trains: [...last.trains, ...c.trains] });
   return out;
 }, []);
+// How likely the gate is shut at a time, from the server's minute-by-minute list.
+const chance = (at) => state.chance[Math.min(state.chance.length - 1, Math.max(0, Math.round((at - state.asked) / 60)))];
+const LIKELY = 0.5;
+const POSSIBLE = 0.2;
 const usual = (m) => m === null ? t("no_past") : m > 0 ? t("usually", { m }) : t("usually_ok");
 
 // The address holds the open page and its choice, such as #trip/5 or #trains/all.
@@ -103,19 +107,20 @@ function drawStatus() {
   const current = closures.find((c) => c.shut <= now && now < c.open);
   const next = closures.find((c) => c.shut > now);
   const name = s.state === "no_train_due" && current ? "likely_shut" : s.state; // a short opening inside a joined closure
-  const soon = name === "no_train_due" && next && next.shut - now <= next.spread;
-  const [look, title] = soon ? ["maybe", "s_soon"] : {
+  const p = chance(now);
+  const soon = name === "no_train_due" && (p >= POSSIBLE || next && next.shut - now <= 300);
+  const [look, title] = soon ? ["maybe", "s_soon"] : name === "likely_shut" && p < LIKELY ? ["maybe", "s_maybe"] : {
     shut: ["shut", "s_shut_seen"], open: ["open", "s_open_seen"], likely_shut: ["shut", "s_shut"],
     no_train_due: ["open", "s_open"], not_sure: ["unknown", "s_unknown"],
   }[name];
-  const until = look === "shut" ? current?.open : look !== "unknown" && feed.ok && !current ? next?.shut : undefined;
+  const until = name === "likely_shut" || look === "shut" ? current?.open : look !== "unknown" && feed.ok && !current ? next?.shut : undefined;
   $("status").dataset.look = look;
   $("headline").textContent = t(title);
-  $("lead").textContent = until ? t(look === "shut" ? "should_open" : "next_shut") : "";
+  $("lead").textContent = until ? t(current ? "should_open" : "next_shut") : "";
   $("count").replaceChildren(...until ? [el("strong", duration(Math.max(1, Math.round((until - now) / 60)))), el("span", t("at_time", { t: clock(until) }))] : []);
   $("basis").textContent = s.people
     ? t("seen_by", { n: s.people > 1 ? t("people", { n: s.people }) : t("person"), m: Math.round((now - s.reported_at) / 60) })
-    : look === "unknown" ? t("b_none") : look === "shut" ? t(current?.live ? "b_live" : "b_table") : t("b_goods");
+    : look === "unknown" ? t("b_none") : look === "shut" || title === "s_maybe" ? t(current?.live ? "b_live" : "b_table") : t("b_goods");
 }
 
 function drawPlan() {
@@ -123,16 +128,17 @@ function drawPlan() {
   const wait = +document.querySelector("#plan input:checked").value;
   const at = nowTs() + wait * 60;
   const hit = closures.find((c) => c.shut <= at && at < c.open);
-  const near = closures.find((c) => c.shut - c.spread <= at && at < c.open + c.spread);
+  const p = chance(at);
   const next = closures.find((c) => c.shut > at);
   // What people see at the gate now counts more than the forecast.
   const [look, title, note] = wait <= 5 && status.state === "shut" && !hit ? ["shut", t("s_shut_seen"), t("a_seen_shut")]
     : wait <= 5 && status.state === "open" && hit ? ["maybe", t("a_maybe", { t: clock(at) }), t("a_maybe_why")]
     : !feed.ok ? ["unknown", t("s_unknown"), t("b_none")]
-    : hit ? ["shut", t("a_shut", { t: clock(at) }), t("a_shut_wait", { t: clock(hit.open) })]
-    : near ? ["maybe", t("a_maybe", { t: clock(at) }), t("a_maybe_why")]
+    : hit && p >= LIKELY ? ["shut", t("a_shut", { t: clock(at) }), t("a_shut_wait", { t: clock(hit.open) })]
+    : hit || p >= POSSIBLE ? ["maybe", t("a_maybe", { t: clock(at) }), t("a_maybe_why")]
     : ["open", t("a_open", { t: clock(at) }), next ? t("a_open_next", { t: clock(next.shut) }) : t("a_open_long")];
-  answer(look, title, note);
+  const seen = wait <= 5 && ["shut", "open"].includes(status.state);
+  answer(look, title, feed.ok && !seen ? `${note} ${t("a_chance", { n: Math.round(p * 10) || t("under_1") })}` : note);
 }
 
 function answer(look, title, note) {
@@ -183,6 +189,7 @@ async function load(fresh) {
     if (!r.ok) throw new Error(r.status);
     state = await r.json();
     state.closures = joined(state.closures);
+    state.asked = state.now;
     state.now += Number(r.headers.get("age")); // a saved copy can be some seconds old
     loadedAt = performance.now();
     $("alert-section").hidden = !state.push_key;
