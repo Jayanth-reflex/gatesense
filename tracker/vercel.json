@@ -2,5 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "fastapi",
   "regions": ["bom1"],
+  "buildCommand": "echo \"$VERCEL_ENV database: ${POSTGRES_HOST:-none} ${POSTGRES_POOLER_HOST:-none}\" && { [ \"$VERCEL_ENV\" != production ] || [ -n \"$POSTGRES_URL\" ]; }",
   "crons": [{ "path": "/api/insights", "schedule": "0 21 * * *" }]
 }
