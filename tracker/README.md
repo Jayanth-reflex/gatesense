@@ -61,8 +61,6 @@ and `RAILRADAR_KEY` for Production.
 - Supabase pauses a free database after about a week without use. A daily request, set in
   `vercel.json`, is there to prevent that. If it is paused anyway, restore it in Supabase.
 - Only the server can read the tables. Supabase's public web API is shut out of them.
-- On its first start with the new database, the site copies everything from the old
-  Vercel Blob store (`copy_blob.py`). It checks the row counts and does this only once.
 - Vercel keeps a copy of each answer for 15 seconds (10 minutes for the analytics), so
   many visitors at once cost about the same as one.
 - Browser alerts are off and hidden: nothing runs there between visits.
