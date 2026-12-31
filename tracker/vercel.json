@@ -2,6 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "fastapi",
   "regions": ["bom1"],
-  "buildCommand": "env | grep -oE '^[A-Z0-9_]*(POSTGRES|SUPABASE|DATABASE)[A-Z0-9_]*=' | sort; echo \"$VERCEL_ENV database: ${POSTGRES_HOST:-none}\"; [ \"$VERCEL_ENV\" != production ] || [ -z \"${POSTGRES_URL##*cwtxlhpxekfngskmveim*}\" -a -n \"$POSTGRES_URL\" ]",
+  "buildCommand": "uv run --no-project --with 'psycopg[binary]' python check_database.py",
   "crons": [{ "path": "/api/insights", "schedule": "0 21 * * *" }]
 }

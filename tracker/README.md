@@ -68,7 +68,7 @@ and `RAILRADAR_KEY` for Production.
 - Browser alerts are off and hidden: nothing runs there between visits.
 - To change the RailRadar key: Project Settings, Environment Variables, edit
   `RAILRADAR_KEY`, then redeploy.
-- Every push to `main` redeploys the live site.
+- Every push to `main` redeploys the live site, unless the database cannot be reached (`check_database.py`).
 
 ## How it works
 
