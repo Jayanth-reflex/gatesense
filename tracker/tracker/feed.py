@@ -14,12 +14,16 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 class RailRadar:
-    def __init__(self, key: str, client: httpx.AsyncClient | None = None):
+    def __init__(self, keys: list[str], client: httpx.AsyncClient | None = None):
         self.client = client or httpx.AsyncClient(timeout=15)
-        self.headers = {"Authorization": f"Bearer {key}"}
+        self.keys = list(keys)  # the first one is in use
 
     async def _get(self, path: str, **params) -> dict:
-        r = await self.client.get(BASE + path, params=params, headers=self.headers)
+        for _ in self.keys:
+            r = await self.client.get(BASE + path, params=params, headers={"Authorization": f"Bearer {self.keys[0]}"})
+            if r.status_code not in (401, 429):
+                break
+            self.keys.append(self.keys.pop(0))  # refused or over its limit: use the next key from now on
         r.raise_for_status()
         return r.json()["data"]
 

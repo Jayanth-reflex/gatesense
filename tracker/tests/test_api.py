@@ -1,11 +1,13 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from tracker import main, record
-from tracker.feed import IST
+from tracker.feed import IST, RailRadar
 
 
 class FakeFeed:
@@ -41,7 +43,8 @@ def client(url, tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DATA", tmp_path)
     monkeypatch.setattr(main, "SEED", tmp_path / "none")
     monkeypatch.setattr(main, "HISTORY_RESERVE", 1000)
-    monkeypatch.delenv("RAILRADAR_KEY", raising=False)
+    monkeypatch.setattr(main, "KEYS", [])
+    monkeypatch.setattr(main, "RECORD_MAX", 25)
     with TestClient(main.app) as c:
         yield c
 
@@ -184,3 +187,27 @@ def test_checking_a_report_keeps_the_run_and_never_asks_twice(client, store, mon
     assert calls == [2, 1]  # the board and the run, then only the board
     assert store.db.execute("SELECT count(*) AS n FROM reports WHERE checked").fetchone()["n"] == 2
     assert len(store.past_runs(0)) == 1
+
+
+def test_a_refused_key_is_swapped_at_once_and_stays_swapped():
+    used, spent = [], {"a"}
+
+    def answer(request):
+        key = request.headers["authorization"][-1]
+        used.append(key)
+        return httpx.Response(429 if key in spent else 200, json={"data": {}})
+    feed = RailRadar(["a", "b"], httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+
+    async def calls():
+        await feed._get("/x")
+        await feed._get("/x")
+        assert used == ["a", "b", "b"]
+        spent.add("b")
+        spent.remove("a")
+        await feed._get("/x")
+        assert used[3:] == ["b", "a"]
+        spent.add("a")
+        with pytest.raises(httpx.HTTPStatusError):  # both used up: one try each
+            await feed._get("/x")
+        assert used[5:] == ["a", "b"]
+    asyncio.run(calls())
