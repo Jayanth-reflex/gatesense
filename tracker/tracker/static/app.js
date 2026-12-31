@@ -297,7 +297,7 @@ function drawTrains() {
 
 // Questions
 function drawFacts() {
-  const { trains, errors, week, past_days: past, accuracy: taps, unscheduled } = insights;
+  const { trains, errors, week, past_days: past, accuracy: taps, unscheduled, patterns } = insights;
   const known = trains.filter((x) => x.usual !== null);
   const middle = known.length ? median(known.map((x) => x.usual)) : 0;
   const min = (m) => t("min", { m });
@@ -345,6 +345,26 @@ function drawFacts() {
   const [worst, best] = [most(days)[0], most(days)[6]];
   add("q_day", t("r_day", { a: worst[0], x: worst[2], b: best[0], y: best[2] }), list(days));
 
+  // Patterns in the recorded runs. Each group: n trains on some days, how many were much later than usual.
+  const { weekday, holiday, ordinary, rain, dry, days: ran } = patterns;
+  const recorded = sum(weekday.map((g) => g.n));
+  if (recorded) {
+    const row = (name, g) => [name, g.n ? g.late / g.n : 0, g.n ? t("late_of", { a: g.late, n: g.n }) : t("none_yet")];
+    const much = () => el("p", t("x_much", { n: recorded }));
+    const bad = weekday.map((g, i) => g.clear > 0 ? dayName(i) : "").filter(Boolean);
+    add("q_week", bad.length ? t("r_week", { d: bad.join(", ") }) : t("r_week_none", { n: Math.round(sum(weekday.map((g) => g.late)) / recorded * 10) }),
+      much(), list(weekday.map((g, i) => row(dayName(i), g)), 1));
+    const why = [[holiday, "r_holiday"], [rain, "r_rain"]].filter(([g]) => g.clear > 0).map(([, k]) => t(k));
+    add("q_holiday", why.length ? why.join(" ") : t(Math.min(holiday.days, rain.days) < 4 ? "r_holiday_few" : "r_holiday_none", { h: holiday.days, r: rain.days }),
+      much(), list([row(t("holidays"), holiday), row(t("ordinary"), ordinary), row(t("rainy"), rain), row(t("dry"), dry)], 1));
+    if (ran.length) {
+      const date = (d) => clock(Date.parse(d.day) / 1000, { weekday: "short", day: "numeric", month: "short" });
+      const notes = (d) => [date(d), d.holiday, d.rain && t("rainy")].filter(Boolean).join(", ");
+      const top = [...ran].sort((a, b) => b.late / b.n - a.late / a.n)[0];
+      add("q_worst", t("r_worst", { d: date(top), a: top.late, n: top.n }), much(), list(ran.map((d) => row(notes(d), d)), 1));
+    }
+  }
+
   const times = [...Array(8)].map((_, i) => {
     const m = Math.round(sum(week.map((d) => block(d.minutes, i * 3, i * 3 + 3))) / 7);
     return [hours(i * 3, i * 3 + 3), m, t("min_hour", { m })];
@@ -371,7 +391,9 @@ function drawFacts() {
   }
   const goods = Object.entries(unscheduled).map(([h, d]) => el("p", t("x_goods", { h: hourName(h), d })));
   add("q_goods", t("r_goods"), ...goods);
-  add("q_from", t("r_from"));
+  const link = (text, href) => Object.assign(el("a", text), { href });
+  add("q_from", t("r_from"), el("p", [t("x_from"), " ", link("Open-Meteo", "https://open-meteo.com/"), ", ",
+    link("IIT Kharagpur", "https://github.com/KoyenaChowdhury/RSTGCN")]));
   $("facts").replaceChildren(...facts);
 }
 

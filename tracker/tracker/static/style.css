@@ -154,6 +154,7 @@ summary::marker { color: var(--soft); }
 #facts section > p { margin-top: .375rem; }
 #facts details { margin-top: .25rem; }
 #facts details p { margin: .25rem 0; }
+#facts a { color: inherit; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; font-size: 1rem; }
 th, td { text-align: left; padding: .5rem 1rem .5rem 0; border-top: 1px solid var(--line); vertical-align: top; }

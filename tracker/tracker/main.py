@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import alerts, gate
+from . import alerts, gate, record
 from .feed import IST, RailRadar
 from .store import Store, connect
 
@@ -33,7 +33,7 @@ FEED_MONTHLY_LIMIT = int(os.environ.get("FEED_MONTHLY_LIMIT", "500"))
 CONTACT = os.environ.get("PUSH_CONTACT", "mailto:admin@example.com")
 REPORT_EVERY_S = 60
 TIMETABLE_DAYS = 7
-HISTORY_DAYS = 30
+HISTORY_DAYS = 90  # the average hardly moves, and each train costs a request
 HISTORY_RESERVE = 30  # past data uses only requests the live board can spare
 FAST_INTERVAL_S = 300  # when more than FAST_RESERVE requests are left
 FAST_RESERVE = 50
@@ -41,6 +41,9 @@ SEED = Path(__file__).parent / "seed.json"  # boards of 2026-12-26 and 27, and p
 SEED_VERSION = "2"  # 2 added how the delay builds up along each route
 AHEAD_S = 8 * 3600
 CHANCE_MIN = 60
+RECORD_FROM_S, RECORD_TO_S = 27 * 86400, 26 * 3600  # RailRadar keeps 30 days. By 26 hours a run is over
+RECORD_RESERVE = 20  # requests kept for visitors. What they do not use goes to the recording
+RECORD_MAX = 25  # RailRadar allows 30 a minute
 
 
 def now_s() -> int:
@@ -71,8 +74,9 @@ class App:
                 old = now - int(store.get("timetable_at")) > TIMETABLE_DAYS * 86400 or not store.all_trains()
                 report = store.report_due(now)
                 train = None if report else store.history_due(now - HISTORY_DAYS * 86400)
-            timetable = board = past = actual = None
-            used, checked = 0, False
+                run = store.past_run(report["number"], started(report)) if report else None
+            timetable = board = past = None
+            used = 0
             try:
                 if old and used < left:
                     used += 1
@@ -83,10 +87,10 @@ class App:
                 if train and left - used > HISTORY_RESERVE:
                     used += 1
                     past = await self.feed.history(train, STATION)
-                if report and left - used > HISTORY_RESERVE:
+                if report and not run and left - used > HISTORY_RESERVE:
                     used += 1
-                    actual = await self.feed.actual(report["number"], started(report), STATION)
-                    checked = True
+                    run = {"number": report["number"], "started": started(report), "sched": report["sched"]}
+                    run |= await self.feed.past_run(run["number"], run["started"], STATION)
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 log.warning("train feed failed: %r", e)
             if not used:
@@ -104,8 +108,9 @@ class App:
                     store.set("board_at", now)
                 if past is not None:
                     store.save_history(train["number"], past, now)
-                if checked:
-                    store.check_report(report["id"], actual)
+                if run and "stops" in run:
+                    store.save_past_run(run)
+                    store.check_report(report["id"], (run["arr"], run["dep"]) if run["arr"] and run["dep"] else None)
 
     def _seed(self, store: Store) -> None:
         """Start with the past data collected before the tracker kept its own."""
@@ -119,6 +124,37 @@ class App:
             for b in seed["boards"]:
                 store.save_board(b["rows"], b["at"])
         store.set("seeded", SEED_VERSION)
+
+    async def record(self) -> None:
+        """Save real past runs and the weather. Once a day, whoever asks."""
+        if not self.feed:
+            return
+        now = now_s()
+        today = str(datetime.fromtimestamp(now, IST).date())
+        with connect(self.url) as store:
+            with store.locked():
+                if store.get("recorded_on") == today:
+                    return
+                store.set("recorded_on", today)
+                left = self._requests_left(store, now)
+                n = min(RECORD_MAX, left - RECORD_RESERVE)
+                runs = store.runs_between(now - RECORD_FROM_S, now - RECORD_TO_S)
+                due = record.choose(runs, store.past_runs(now - RECORD_FROM_S), n)
+                store.set(self._month(now), int(store.get(self._month(now))) + len(due))
+            try:
+                for run in due:
+                    store.save_past_run(run | await self.feed.past_run(run["number"], run["started"], STATION))
+            except (httpx.HTTPError, KeyError, ValueError) as e:
+                log.warning("recording stopped: %r", e)
+            since = store.first_day_without_weather()
+            yesterday = str(datetime.fromtimestamp(now, IST).date() - timedelta(days=1))
+            if not since or since > yesterday:
+                return
+            try:
+                if days := await record.weather(self.feed.client, since, yesterday):
+                    store.save_days(days)
+            except (httpx.HTTPError, KeyError, ValueError) as e:
+                log.warning("weather failed: %r", e)
 
     def _month(self, now: int) -> str:
         return "requests:" + datetime.fromtimestamp(now, IST).strftime("%Y-%m")
@@ -232,7 +268,14 @@ def insights(response: Response):
         return {
             "week": week, "unscheduled": store.unscheduled_by_hour(now), "trains": store.all_trains(),
             "past_days": store.past_days(now), "errors": store.forecast_errors(), "accuracy": store.accuracy(now),
+            "patterns": store.patterns(),
         }
+
+
+@app.get("/api/record", status_code=204)
+async def record_day():
+    """Called daily by Vercel (vercel.json)."""
+    await app.state.core.record()
 
 
 class ReportIn(BaseModel):

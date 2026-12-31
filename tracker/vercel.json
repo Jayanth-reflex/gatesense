@@ -3,5 +3,8 @@
   "framework": "fastapi",
   "regions": ["bom1"],
   "buildCommand": "uv run --no-project --with 'psycopg[binary]' python check_database.py",
-  "crons": [{ "path": "/api/insights", "schedule": "0 21 * * *" }]
+  "crons": [
+    { "path": "/api/insights", "schedule": "0 21 * * *" },
+    { "path": "/api/record", "schedule": "30 20 * * *" }
+  ]
 }

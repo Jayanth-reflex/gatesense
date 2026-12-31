@@ -40,15 +40,15 @@ class RailRadar:
             data = {"route": []}
         return parse_history(data, station, train["day"], train["dep"])
 
-    async def actual(self, number: str, date: str, station: str) -> tuple[int, int] | None:
-        """When a train really reached and left the station. date is the day it left its first station."""
+    async def past_run(self, number: str, date: str, station: str) -> dict:
+        """How late a past run was. date is the day it left its first station. Empty values if there is no record."""
         try:
             data = await self._get(f"/trains/{number}/live", date=date)
         except httpx.HTTPStatusError as e:
             if e.response.status_code not in (403, 404, 422):
                 raise
-            return None
-        return parse_actual(data, station)
+            data = {"route": []}
+        return parse_past_run(data, station)
 
 
 def parse_timetable(data: dict) -> list[dict]:
@@ -127,11 +127,22 @@ def parse_history(data: dict, station: str, day: int, dep: str) -> dict:
             "past": past, "south": south}
 
 
-def parse_actual(data: dict, station: str) -> tuple[int, int] | None:
-    stop = next((s for s in data["route"] if s["stationCode"] == station), {})
-    if not stop.get("actualArrival") or not stop.get("actualDeparture"):
-        return None  # trains that pass without stopping have no recorded time
-    return _ts(stop["actualArrival"]), _ts(stop["actualDeparture"])
+def parse_past_run(data: dict, station: str) -> dict:
+    """Trains that pass have no time at the station, so their delay comes from the stops just before and after."""
+    route = data["route"]
+    at = next((i for i, s in enumerate(route) if s["stationCode"] == station), None)
+    here = route[at] if at is not None else {}
+    delay = here.get("delayArrival", here.get("delayDeparture"))
+    if delay is None and at is not None:
+        before = [d for s in route[:at] if (d := s.get("delayDeparture", s.get("delayArrival"))) is not None]
+        after = [d for s in route[at:] if (d := s.get("delayArrival", s.get("delayDeparture"))) is not None]
+        around = before[-1:] + after[:1]
+        delay = round(sum(around) / len(around)) if around else None
+    arr, dep = here.get("actualArrival"), here.get("actualDeparture")
+    return {"cancelled": data.get("status") == "cancelled", "delay_min": delay,
+            "arr": _ts(arr) if arr else None, "dep": _ts(dep) if dep else None,
+            "stops": [[s["stationCode"], s.get("delayArrival"), s.get("delayDeparture")]
+                      for s in route if "delayArrival" in s or "delayDeparture" in s]}
 
 
 def _minutes(day: int, hhmm: str) -> int:
