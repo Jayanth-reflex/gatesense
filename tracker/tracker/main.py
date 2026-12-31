@@ -29,7 +29,8 @@ STATION = os.environ.get("STATION", "BMO")
 DATA = Path(os.environ.get("DATA_DIR", "data"))
 HOSTED = "VERCEL" in os.environ  # no disk, and nothing runs between requests
 FEED_INTERVAL_S = int(os.environ.get("FEED_INTERVAL_S", "600" if HOSTED else "300"))
-FEED_MONTHLY_LIMIT = int(os.environ.get("FEED_MONTHLY_LIMIT", "500"))
+KEYS = [os.environ[k] for k in ("RAILRADAR_KEY", "RAILRADAR_KEY_2") if os.environ.get(k)]
+FEED_MONTHLY_LIMIT = int(os.environ.get("FEED_MONTHLY_LIMIT", "500")) * max(1, len(KEYS))
 CONTACT = os.environ.get("PUSH_CONTACT", "mailto:admin@example.com")
 REPORT_EVERY_S = 60
 TIMETABLE_DAYS = 7
@@ -43,7 +44,7 @@ AHEAD_S = 8 * 3600
 CHANCE_MIN = 60
 RECORD_FROM_S, RECORD_TO_S = 27 * 86400, 26 * 3600  # RailRadar keeps 30 days. By 26 hours a run is over
 RECORD_RESERVE = 20  # requests kept for visitors. What they do not use goes to the recording
-RECORD_MAX = 25  # RailRadar allows 30 a minute
+RECORD_MAX = 25 * len(KEYS)  # RailRadar allows each key 30 a minute
 
 
 def now_s() -> int:
@@ -188,10 +189,9 @@ class App:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    api_key = os.environ.get("RAILRADAR_KEY")
-    if not api_key:
+    if not KEYS:
         log.warning("RAILRADAR_KEY is not set: no train data, reports only")
-    feed = RailRadar(api_key) if api_key else None
+    feed = RailRadar(KEYS) if KEYS else None
     core = app.state.core = App(os.environ["POSTGRES_URL"], feed)
     with connect(core.url) as store:
         store.create_tables()

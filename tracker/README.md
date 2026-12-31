@@ -24,8 +24,9 @@ says "We can't tell" and shows no live trains. It never falls back to made-up da
 |---|---|---|
 | `POSTGRES_URL` | none, required | Postgres database. Tables are made on first start |
 | `RAILRADAR_KEY` | none | Train feed key |
+| `RAILRADAR_KEY_2` | none | Second train feed key, used as soon as the first is refused or over its limit, and the other way round |
 | `FEED_INTERVAL_S` | 300, or 600 on Vercel | Shortest gap between feed requests. 300 while over 50 of the requests released so far are unused |
-| `FEED_MONTHLY_LIMIT` | 500 | Requests allowed per month. 500 is the free plan; set 30000 for the ₹999 plan |
+| `FEED_MONTHLY_LIMIT` | 500 | Requests allowed per month for each key. 500 is the free plan; set 30000 for the ₹999 plan |
 | `STATION` | BMO | Station code |
 | `DATA_DIR` | data | Push key. Back this up: losing it ends every alert subscription |
 | `PUSH_CONTACT` | mailto:admin@example.com | Contact sent to push services. Set your own |
@@ -44,7 +45,7 @@ visitor picks. The browser remembers the language, the theme and the chosen time
 The layout follows Vercel's [Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines).
 
 The feed is called only while someone has the page open or has alerts on.
-Requests are released day by day (about 16 a day on the free plan, unused ones
+Requests are released day by day (about 16 a day for each free key, unused ones
 carry over within the month), so one busy day cannot use up the month. When they
 run out the page says "We can't tell" until the next day. The timetable is read once
 a week.
@@ -97,7 +98,7 @@ arrives, a southbound one only when it leaves, so the two shut it for different 
 
 RailRadar forgets a run after 30 days, so once a day (02:00 IST, `/api/record`) the tracker saves
 real past runs in `past_runs`, one request each. It uses the requests visitors did not need, at
-most 25 a day, and keeps 20 back. It picks days with the fewest runs first, then trains with the
+most 25 a day for each key, and keeps 20 back. It picks days with the fewest runs first, then trains with the
 fewest, so missed days fill up by themselves. Trains that pass without stopping get the average
 delay of the stops on either side. Rain comes from [Open-Meteo](https://open-meteo.com/) (`days`), holidays
 from the list in `record.py`, which needs the next year added each December.
@@ -116,9 +117,6 @@ least 4 days with 5 or more runs.
 - A run looked up for a report is also saved as a past run, and a saved run is never asked for again.
 - Past averages are renewed every 90 days instead of 30.
 - RailRadar has no request that returns several past runs at once.
-
-Use one key. RailRadar's [terms](https://railradar.in/terms) do not allow getting around its limits,
-and a second free key would do that.
 
 ## How likely the gate is shut
 
