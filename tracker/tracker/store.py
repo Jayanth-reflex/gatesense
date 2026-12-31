@@ -179,7 +179,8 @@ class Store:
                 for r in rows for _, dep in occurrences(r, start, end)]
 
     def past_runs(self, start: int) -> list[dict]:
-        return self.db.execute("SELECT number, started, sched FROM past_runs WHERE sched >= %s", (start,)).fetchall()
+        return self.db.execute("SELECT number, started, sched, delay_min, cancelled FROM past_runs "
+                               "WHERE sched >= %s", (start,)).fetchall()
 
     def save_past_run(self, row: dict) -> None:
         self.insert("past_runs", [row], "ON CONFLICT DO NOTHING")
