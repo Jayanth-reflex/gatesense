@@ -4,14 +4,9 @@ import pytest
 
 from tracker.feed import IST, parse_board, parse_history, parse_timetable
 from tracker.gate import Report
-from tracker.store import Store
+from tracker.store import connect
 
 NOON = int(datetime(2026, 12, 23, 12, tzinfo=IST).timestamp())  # a Wednesday
-
-
-@pytest.fixture
-def store():
-    return Store(":memory:")
 
 
 def board_item(number, expected, delay=0, kind="upcoming"):
@@ -81,7 +76,7 @@ def test_train_not_started_is_not_live(store):
     on_time, late = store.trains(NOON, NOON + 7200, NOON)
     assert not on_time.live and on_time.delay_min is None
     assert not late.live and late.delay_min == 52
-    assert store.db.execute("SELECT count(*) FROM runs WHERE live = 1").fetchone()[0] == 0
+    assert store.db.execute("SELECT count(*) AS n FROM runs WHERE live").fetchone()["n"] == 0
 
 
 def test_departed_train_uses_its_real_departure():
@@ -156,8 +151,14 @@ def test_an_older_board_does_not_replace_a_newer_one(store):
     assert store.trains(NOON, NOON + 7200, NOON)[0].delay_min == 30
 
 
-def test_tables_missing_from_an_old_save_are_added(store):
-    old = Store(":memory:")
-    old.db.execute("DROP TABLE history")
-    store.load(old.dump())
-    assert store.delays() == {}
+def test_a_web_address_from_vercel_works(url):
+    with connect(url + "&supa=base-pooler.x") as store:
+        store.create_tables()
+        store.create_tables()  # every new server does this
+        assert store.get("n") == "0"
+
+
+def test_tables_are_closed_to_the_public_web_api(store):
+    rows = store.db.execute("SELECT relrowsecurity AS on FROM pg_class WHERE relkind = 'r' "
+                            "AND relnamespace = current_schema()::regnamespace").fetchall()
+    assert len(rows) == 9 and all(r["on"] for r in rows)

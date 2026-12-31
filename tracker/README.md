@@ -11,6 +11,8 @@ First design (the page has been rebuilt since): https://claude.ai/artifact/J2D9p
 
 ```bash
 uv sync
+docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17
+export POSTGRES_URL=postgresql://postgres:postgres@localhost:5432/postgres
 RAILRADAR_KEY=your-key uv run uvicorn tracker.main:app   # http://localhost:8000
 uv run pytest
 ```
@@ -20,11 +22,12 @@ says "We can't tell" and shows no live trains. It never falls back to made-up da
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `POSTGRES_URL` | none, required | Postgres database. Tables are made on first start |
 | `RAILRADAR_KEY` | none | Train feed key |
 | `FEED_INTERVAL_S` | 300, or 600 on Vercel | Shortest gap between feed requests |
 | `FEED_MONTHLY_LIMIT` | 500 | Requests allowed per month. 500 is the free plan; set 30000 for the ₹999 plan |
 | `STATION` | BMO | Station code |
-| `DATA_DIR` | data | Database and push key. Back this up: losing the push key ends every alert subscription |
+| `DATA_DIR` | data | Push key. Back this up: losing it ends every alert subscription |
 | `PUSH_CONTACT` | mailto:admin@example.com | Contact sent to push services. Set your own |
 | `FORWARDED_ALLOW_IPS` | 127.0.0.1 | Address of your reverse proxy. If wrong, all visitors look like one person and share one report limit |
 
@@ -51,13 +54,17 @@ Run one worker only. Browser alerts need HTTPS (or localhost).
 ## On Vercel (free Hobby plan)
 
 `vercel.json` and `[tool.vercel]` in `pyproject.toml` set it up. The project needs
-root directory `tracker`, a private Blob store connected to it (this sets
-`BLOB_READ_WRITE_TOKEN`), and `RAILRADAR_KEY` for Production.
+root directory `tracker`, a free Supabase database connected to it from the
+[Vercel Marketplace](https://vercel.com/marketplace/supabase) (this sets `POSTGRES_URL`),
+and `RAILRADAR_KEY` for Production.
 
-- The database is kept as one file in Blob, because there is no disk. The app
-  stops at 1,000 saves a month, since passing 2,000 locks Blob for 30 days.
+- Supabase pauses a free database after about a week without use. A daily request, set in
+  `vercel.json`, is there to prevent that. If it is paused anyway, restore it in Supabase.
+- Only the server can read the tables. Supabase's public web API is shut out of them.
+- On its first start with the new database, the site copies everything from the old
+  Vercel Blob store (`copy_blob.py`). It checks the row counts and does this only once.
 - Vercel keeps a copy of each answer for 15 seconds (10 minutes for the analytics), so
-  many visitors at once cost about the same as one. Each report is still one save.
+  many visitors at once cost about the same as one.
 - Browser alerts are off and hidden: nothing runs there between visits.
 - To change the RailRadar key: Project Settings, Environment Variables, edit
   `RAILRADAR_KEY`, then redeploy.
@@ -67,10 +74,9 @@ root directory `tracker`, a private Blob store connected to it (this sets
 
 - `gate.py`: forecast and status rules, no I/O. Start here.
 - `feed.py`: RailRadar client.
-- `blob.py`: saves the database to Vercel Blob, for hosting without a disk.
 - `seed.json`: past average delay of each train and the boards saved on 2026-12-26 and 27,
   loaded once into a new or older database.
-- `store.py`: SQLite, plus what is learned from past runs and reports.
+- `store.py`: Postgres, plus what is learned from past runs and reports.
 - `alerts.py`: browser push.
 - `main.py`: web server. `static/` is the page.
 
