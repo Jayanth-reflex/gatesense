@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from tracker import main
+from tracker import main, record
 from tracker.feed import IST
 
 
@@ -29,6 +29,10 @@ class FakeFeed:
     async def history(self, train, station):
         self.calls += 1
         return {"delay": 20, "on_time": 40.0, "past": [[60, 5], [0, 20]], "south": True}
+
+    async def past_run(self, number, date, station):
+        self.calls += 1
+        return {"cancelled": False, "delay_min": 5, "arr": None, "dep": None, "stops": []}
 
 
 @pytest.fixture
@@ -125,3 +129,55 @@ def test_two_reports_at_once_from_one_person_count_once(client):
     with ThreadPoolExecutor(8) as pool:
         codes = list(pool.map(lambda _: client.post("/api/report", json={"kind": "shut"}).status_code, range(8)))
     assert sorted(codes) == [204] + [429] * 7
+
+
+def test_recording_runs_once_a_day_and_leaves_requests_for_visitors(client, store, monkeypatch):
+    core = main.app.state.core
+    core.feed = FakeFeed()
+    core.feed.client = None
+
+    async def weather(client, start, end):
+        return [{"day": start, "weather_code": 3, "rain_mm": 0}]
+    monkeypatch.setattr(record, "weather", weather)
+    client.get("/api/state")  # loads the timetable
+    monkeypatch.setattr(core, "_requests_left", lambda store, now: main.RECORD_RESERVE + 5)
+    before = core.feed.calls
+    client.get("/api/record")
+    client.get("/api/record")
+    rows = store.db.execute("SELECT * FROM past_runs").fetchall()
+    assert core.feed.calls == before + 5 and len(rows) == 5 and rows[0]["delay_min"] == 5
+    assert int(store.get(core._month(main.now_s()))) == before + 5
+    assert store.db.execute("SELECT count(*) AS n FROM days").fetchone()["n"] == 1
+    store.set("recorded_on", "")
+    monkeypatch.setattr(core, "_requests_left", lambda store, now: main.RECORD_RESERVE)
+    client.get("/api/record")
+    assert core.feed.calls == before + 5
+
+
+def test_recording_spreads_over_days_then_trains():
+    day = 86400
+    runs = [{"number": n, "started": str(d), "sched": d * day} for n in "abc" for d in range(1, 4)]
+    picked = record.choose(runs, [runs[0]], 5)  # train a on day 1 is saved
+    assert runs[0] not in picked and len({(r["number"], r["started"]) for r in picked}) == 5
+    assert sorted(r["sched"] // day for r in [runs[0]] + picked) == [1, 1, 2, 2, 3, 3]
+    assert {r["number"] for r in picked[:2]} == {"b", "c"}
+
+
+def test_checking_a_report_keeps_the_run_and_never_asks_twice(client, store, monkeypatch):
+    core = main.app.state.core
+    core.feed = FakeFeed()
+    monkeypatch.setattr(core, "_requests_left", lambda store, now: 100)
+    client.get("/api/state")
+    monkeypatch.setattr(main, "HISTORY_RESERVE", 30)
+    sched = main.now_s() - 10800
+    judged = {"error_s": 0, "number": "9", "sched": sched, "live": True, "unscheduled": False}
+    calls = []
+    for i in range(2):
+        store.add_report(main.gate.Report(sched + i, "just_shut", "a", "a"), judged)
+        store.set("tried_at", 0)
+        before = core.feed.calls
+        client.get("/api/state")
+        calls.append(core.feed.calls - before)
+    assert calls == [2, 1]  # the board and the run, then only the board
+    assert store.db.execute("SELECT count(*) AS n FROM reports WHERE checked").fetchone()["n"] == 2
+    assert len(store.past_runs(0)) == 1

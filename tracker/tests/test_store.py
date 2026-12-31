@@ -2,8 +2,9 @@ from datetime import datetime
 
 import pytest
 
-from tracker.feed import IST, parse_actual, parse_board, parse_history, parse_timetable
+from tracker.feed import IST, parse_board, parse_history, parse_past_run, parse_timetable
 from tracker.gate import Report
+from tracker.record import patterns
 from tracker.store import SCHEMA, connect
 
 NOON = int(datetime(2026, 12, 23, 12, tzinfo=IST).timestamp())  # a Wednesday
@@ -152,13 +153,6 @@ def test_direction_comes_from_the_stops_next_to_bolarum():
     assert parse_history({"route": [a, b]}, "BMO", 1, "10:00")["south"] is False
 
 
-def test_actual_times_of_a_past_run():
-    stop = {"stationCode": "BMO", "actualArrival": "2026-12-23T13:00:00+05:30"}
-    assert parse_actual({"route": [stop]}, "BMO") is None
-    stop["actualDeparture"] = "2026-12-23T13:02:00+05:30"
-    assert parse_actual({"route": [stop]}, "BMO") == (NOON + 3600, NOON + 3720)
-
-
 def test_the_past_average_is_added_without_live_data(store):
     store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
     store.save_history("1", {"delay": 30, "on_time": None}, NOON)
@@ -204,4 +198,52 @@ def test_a_web_address_from_vercel_works(url):
 def test_tables_are_closed_to_the_public_web_api(store):
     rows = store.db.execute("SELECT relrowsecurity AS on FROM pg_class WHERE relkind = 'r' "
                             "AND relnamespace = current_schema()::regnamespace").fetchall()
-    assert len(rows) == 9 and all(r["on"] for r in rows)
+    assert len(rows) == 11 and all(r["on"] for r in rows)
+
+
+def test_a_past_run_of_a_passing_train_uses_the_stops_around_it():
+    data = {"status": "completed", "route": [
+        {"stationCode": "A", "delayDeparture": 10}, {"stationCode": "X"}, {"stationCode": "BMO"},
+        {"stationCode": "B", "delayArrival": 20, "delayDeparture": 21}]}
+    r = parse_past_run(data, "BMO")
+    assert (r["delay_min"], r["arr"], r["cancelled"]) == (15, None, False)
+    assert r["stops"] == [["A", None, 10], ["B", 20, 21]]
+    data["route"][2] |= {"actualArrival": "2026-12-23T13:00:00+05:30", "delayArrival": 0}
+    r = parse_past_run(data, "BMO")
+    assert (r["delay_min"], r["arr"], r["dep"]) == (0, NOON + 3600, None)
+    data["route"][2]["actualDeparture"] = "2026-12-23T13:02:00+05:30"
+    assert parse_past_run(data, "BMO")["dep"] == NOON + 3720
+    assert parse_past_run({"route": []}, "BMO")["delay_min"] is None
+
+
+def past(number, day, late):
+    return {"number": number, "sched": NOON + day * 86400, "delay_min": late}
+
+
+def test_each_train_is_compared_with_its_own_normal():
+    # Train 1 is always an hour late. Train 2 is late only on day 0, a Wednesday, and day 2, Christmas.
+    runs = [past("1", d, 60) for d in range(5)] + [past("2", d, 30 if d in (0, 2) else 0) for d in range(5)]
+    p = patterns(runs + [past("3", 0, 90), past("4", 0, 90)], {"2026-12-23": 9.0, "2026-12-24": 0.0}, {"3": 10})
+    assert [(g["n"], g["late"]) for g in p["weekday"]] == [(0, 0), (0, 0), (3, 2), (2, 0), (2, 1), (2, 0), (2, 0)]
+    assert (p["holiday"]["n"], p["holiday"]["late"]) == (4, 1)  # 25 and 26 December. Train 4 has no normal
+    assert (p["rain"]["n"], p["dry"]["n"]) == (3, 2)
+    assert not any(g["clear"] for g in p["weekday"])
+
+
+def test_a_weekday_is_called_worse_only_if_its_days_agree():
+    normal = [past(str(n), d, 0) for n in range(10) for d in range(28) if d % 7]
+    steady = [past(str(n), d, 60 if n < 6 + d // 14 else 0) for n in range(10) for d in (0, 7, 14, 21)]
+    one_bad_day = [past(str(n), d, 60 if d == 0 else 0) for n in range(10) for d in (0, 7, 14, 21)]
+    assert patterns(normal + steady, {}, {})["weekday"][2]["clear"] == 1
+    p = patterns(normal + one_bad_day, {}, {})
+    assert p["weekday"][2]["late"] == 10 and p["weekday"][2]["clear"] == 0
+    assert (p["days"][-1]["late"], p["days"][-1]["n"]) == (10, 10)
+
+
+def test_weather_is_asked_for_only_where_it_is_missing(store):
+    assert store.first_day_without_weather() is None
+    for d in range(2):
+        store.save_past_run(past("1", d, 5) | {"started": str(d), "cancelled": False})
+    store.save_days([{"day": "2026-12-23", "weather_code": 61, "rain_mm": 4.0}])
+    assert store.first_day_without_weather() == "2026-12-24"
+    assert store.patterns()["weekday"][2]["n"] == 0  # one train with too few runs and no average

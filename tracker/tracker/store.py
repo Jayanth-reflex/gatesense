@@ -2,14 +2,16 @@
 
 import re
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from statistics import median
 
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .feed import occurrences
+from .feed import IST, occurrences
 from .gate import CLEAR_S, DWELL_OTHER_S, DWELL_S, LEAD_S, Habit, Report, Train, expect, stop_s
+from .record import patterns
 
 # Row level security without policies keeps Supabase's public web API out of these tables.
 SCHEMA = """
@@ -43,6 +45,16 @@ ADDED = """
 ALTER TABLE history ADD COLUMN past JSONB, ADD COLUMN south BOOLEAN;
 ALTER TABLE runs ADD COLUMN here BOOLEAN;
 ALTER TABLE reports ADD COLUMN number TEXT, ADD COLUMN sched BIGINT, ADD COLUMN checked BOOLEAN DEFAULT FALSE;
+"""
+# past_runs: real past runs, a sample each day. started: the day the train left its first station.
+# stops: [station, minutes late arriving, minutes late leaving].
+RECORDS = """
+CREATE TABLE past_runs (
+  number TEXT, started TEXT, sched BIGINT, arr BIGINT, dep BIGINT,
+  delay_min INTEGER, cancelled BOOLEAN, stops JSONB, PRIMARY KEY (number, started));
+CREATE TABLE days (day TEXT PRIMARY KEY, weather_code INTEGER, rain_mm DOUBLE PRECISION);
+ALTER TABLE past_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE days ENABLE ROW LEVEL SECURITY;
 """
 FRESH_S = 900
 SAME_RUN_S = 6 * 3600
@@ -82,6 +94,8 @@ class Store:
             if not self.db.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'reports' "
                                    "AND column_name = 'checked' AND table_schema = current_schema()").fetchone():
                 self.db.execute(ADDED)
+            if self.db.execute("SELECT to_regclass('past_runs') AS t").fetchone()["t"] is None:
+                self.db.execute(RECORDS)
 
     def insert(self, table: str, rows: list[dict], conflict: str = "") -> None:
         """Insert all rows in one request. Keys that are not columns are ignored."""
@@ -155,6 +169,39 @@ class Store:
             "LEFT JOIN history h USING (number) WHERE coalesce(h.at, 0) < %s ORDER BY coalesce(h.at, 0) LIMIT 1",
             (before,)).fetchone()
         return row
+
+    # daily recording
+    def runs_between(self, start: int, end: int) -> list[dict]:
+        """Every run the timetable has at the station between start and end."""
+        rows = self.db.execute("SELECT number, arr, dep, days, day FROM timetable JOIN train_info USING (number)")
+        return [{"number": r["number"], "sched": dep,
+                 "started": str(datetime.fromtimestamp(dep, IST).date() - timedelta(days=r["day"] - 1))}
+                for r in rows for _, dep in occurrences(r, start, end)]
+
+    def past_runs(self, start: int) -> list[dict]:
+        return self.db.execute("SELECT number, started, sched FROM past_runs WHERE sched >= %s", (start,)).fetchall()
+
+    def save_past_run(self, row: dict) -> None:
+        self.insert("past_runs", [row], "ON CONFLICT DO NOTHING")
+
+    def past_run(self, number: str, started: str) -> dict | None:
+        return self.db.execute("SELECT * FROM past_runs WHERE number = %s AND started = %s", (number, started)).fetchone()
+
+    def first_day_without_weather(self) -> str | None:
+        return self.db.execute(
+            "SELECT min(to_char(to_timestamp(sched + 19800) AT TIME ZONE 'UTC', 'YYYY-MM-DD')) AS day FROM past_runs "
+            "WHERE to_char(to_timestamp(sched + 19800) AT TIME ZONE 'UTC', 'YYYY-MM-DD') NOT IN (SELECT day FROM days)"
+        ).fetchone()["day"]
+
+    def save_days(self, rows: list[dict]) -> None:
+        self.insert("days", rows, "ON CONFLICT DO NOTHING")
+
+    def patterns(self) -> dict:
+        runs = self.db.execute("SELECT number, sched, delay_min FROM past_runs "
+                               "WHERE delay_min IS NOT NULL AND NOT cancelled").fetchall()
+        rain = {r["day"]: r["rain_mm"] for r in self.db.execute("SELECT day, rain_mm FROM days")}
+        usual = {r["number"]: r["delay"] for r in self.db.execute("SELECT number, delay FROM history WHERE delay IS NOT NULL")}
+        return patterns(runs, rain, usual)
 
     def delays(self) -> dict[str, int]:
         """Minutes each train is usually late: RailRadar's average, or what was seen here if it has none."""

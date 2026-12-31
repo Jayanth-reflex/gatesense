@@ -74,6 +74,7 @@ and `RAILRADAR_KEY` for Production.
 - `feed.py`: RailRadar client.
 - `seed.json`: past average delay of each train and the boards saved on 2026-12-26 and 27,
   loaded once into a new or older database.
+- `record.py`: which past runs to save each day, the weather, and the patterns in them.
 - `store.py`: Postgres, plus what is learned from past runs and reports.
 - `alerts.py`: browser push.
 - `main.py`: web server. `static/` is the page.
@@ -81,7 +82,7 @@ and `RAILRADAR_KEY` for Production.
 ## Past data
 
 RailRadar gives each train's past average delay at each stop. The tracker keeps it
-for 30 days and renews it with requests the live board can spare. It is used to:
+for 90 days and renews it with requests the live board can spare. It is used to:
 
 - add the time a moving train usually still loses or makes up before Bolarum. RailRadar's
   board only adds the delay at the last station to the timetable. Closer than an hour
@@ -91,6 +92,33 @@ for 30 days and renews it with requests the live board can spare. It is used to:
 
 The gate is about 250 m south of the station. A northbound train is off it when it
 arrives, a southbound one only when it leaves, so the two shut it for different times.
+
+## Daily recording and patterns
+
+RailRadar forgets a run after 30 days, so once a day (02:00 IST, `/api/record`) the tracker saves
+real past runs in `past_runs`, one request each. It uses the requests visitors did not need, at
+most 25 a day, and keeps 20 back. It picks days with the fewest runs first, then trains with the
+fewest, so missed days fill up by themselves. Trains that pass without stopping get the average
+delay of the stops on either side. Rain comes from [Open-Meteo](https://open-meteo.com/) (`days`), holidays
+from the list in `record.py`, which needs the next year added each December.
+
+Loaded once by hand on 2026-12-31: 258 runs of December 2026 from RailRadar, and 338 of September
+2024 from [Chowdhury et al., IIT Kharagpur](https://github.com/KoyenaChowdhury/RSTGCN). In the 2024
+data a delay of 0 may also mean that none was recorded.
+
+The Questions page shows how often trains were over 15 minutes later than their own normal, by
+weekday, holiday, rain and day. It calls a difference real only if it holds from day to day, on at
+least 4 days with 5 or more runs.
+
+## Fewer RailRadar requests
+
+- One station board covers every train of the next 8 hours. Its answer is saved and shared by all visitors.
+- A run looked up for a report is also saved as a past run, and a saved run is never asked for again.
+- Past averages are renewed every 90 days instead of 30.
+- RailRadar has no request that returns several past runs at once.
+
+Use one key. RailRadar's [terms](https://railradar.in/terms) do not allow getting around its limits,
+and a second free key would do that.
 
 ## How likely the gate is shut
 
