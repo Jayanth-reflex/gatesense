@@ -7,6 +7,9 @@ import httpx
 
 IST = ZoneInfo("Asia/Kolkata")
 BASE = "https://api.railradar.in/v1"
+# The stops just north of Bolarum on each line. A train that comes from one of these is southbound.
+NORTH = {"AKE", "BSX", "DAB", "DBV", "GDPL", "GWV", "KMC", "MED", "MMR", "MOB", "MUE", "MZL", "NED", "NZB", "PAU",
+         "SHAN", "WDR"}
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
@@ -36,6 +39,16 @@ class RailRadar:
                 raise
             data = {"route": []}
         return parse_history(data, station, train["day"], train["dep"])
+
+    async def actual(self, number: str, date: str, station: str) -> tuple[int, int] | None:
+        """When a train really reached and left the station. date is the day it left its first station."""
+        try:
+            data = await self._get(f"/trains/{number}/live", date=date)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (403, 404, 422):
+                raise
+            return None
+        return parse_actual(data, station)
 
 
 def parse_timetable(data: dict) -> list[dict]:
@@ -77,7 +90,7 @@ def parse_board(data: dict) -> list[dict]:
             "sched": dep_ts - delay * 60, "arr": arr_ts, "dep": dep_ts, "delay_min": delay,
             # "not-started" and "scheduled" trains have no live position yet. A delay of 0 there means unknown.
             "live": kind not in ("not-started", "scheduled", "cancelled"), "cancelled": kind == "cancelled",
-            "left": bool(live.get("departedAt")),
+            "left": bool(live.get("departedAt")), "here": kind in ("at-station", "departed"),
         })
     return rows
 
@@ -92,8 +105,33 @@ def parse_history(data: dict, station: str, day: int, dep: str) -> dict:
                   and _minutes(s["day"], s["scheduledDeparture"]) <= here]
         after = [s for s in route if s.get("scheduledArrival") and _minutes(s["day"], s["scheduledArrival"]) >= here]
         delays = [s["departureDelayMinutes"] for s in before[-1:]] + [s["arrivalDelayMinutes"] for s in after[:1]]
+    # Many local trains have no recorded departures, which count as 0 late, so use arrivals after the first station.
+    points = [(_minutes(s["day"], s["scheduledDeparture"]), s["departureDelayMinutes"])
+              for s in route[:1] if s.get("scheduledDeparture")]
+    points += [(_minutes(s["day"], s["scheduledArrival"]), s["arrivalDelayMinutes"])
+               for s in route[1:] if s.get("scheduledArrival")]
+    past = [[here - at, delay] for at, delay in points if at <= here]
+    if past and station not in [s["stationCode"] for s in route]:  # passes: between the stops around it
+        late = next(([at - here, delay] for at, delay in points if at > here), None)
+        ahead, delay = past[-1]
+        past.append([0, round(delay + (late[1] - delay) * ahead / (ahead + late[0])) if late else delay])
+    before = [s["stationCode"] for s in route if s.get("scheduledDeparture")
+              and _minutes(s["day"], s["scheduledDeparture"]) <= here and s["stationCode"] != station]
+    after = [s["stationCode"] for s in route if s.get("scheduledArrival")
+             and _minutes(s["day"], s["scheduledArrival"]) >= here and s["stationCode"] != station]
+    south = None
+    if NORTH.intersection(before[-1:]) or NORTH.intersection(after[:1]):
+        south = bool(NORTH.intersection(before[-1:]))
     return {"delay": round(sum(delays) / len(delays)) if delays else None,
-            "on_time": (data.get("summary") or {}).get("punctualityPercentage")}
+            "on_time": (data.get("summary") or {}).get("punctualityPercentage"),
+            "past": past, "south": south}
+
+
+def parse_actual(data: dict, station: str) -> tuple[int, int] | None:
+    stop = next((s for s in data["route"] if s["stationCode"] == station), {})
+    if not stop.get("actualArrival") or not stop.get("actualDeparture"):
+        return None  # trains that pass without stopping have no recorded time
+    return _ts(stop["actualArrival"]), _ts(stop["actualDeparture"])
 
 
 def _minutes(day: int, hhmm: str) -> int:

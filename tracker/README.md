@@ -24,7 +24,7 @@ says "We can't tell" and shows no live trains. It never falls back to made-up da
 |---|---|---|
 | `POSTGRES_URL` | none, required | Postgres database. Tables are made on first start |
 | `RAILRADAR_KEY` | none | Train feed key |
-| `FEED_INTERVAL_S` | 300, or 600 on Vercel | Shortest gap between feed requests |
+| `FEED_INTERVAL_S` | 300, or 600 on Vercel | Shortest gap between feed requests. 300 while over 50 of the requests released so far are unused |
 | `FEED_MONTHLY_LIMIT` | 500 | Requests allowed per month. 500 is the free plan; set 30000 for the ₹999 plan |
 | `STATION` | BMO | Station code |
 | `DATA_DIR` | data | Push key. Back this up: losing it ends every alert subscription |
@@ -81,25 +81,45 @@ and `RAILRADAR_KEY` for Production.
 ## Past data
 
 RailRadar gives each train's past average delay at each stop. The tracker keeps it
-for 30 days and renews it with requests the live board can spare. For a train
-without live data, half of that average is added to the timetable, until five of
-its own runs have been seen. On 2026-12-26 this cut the mean error of 44 trains
-from 36 to 23 minutes, and on 11 other trains the next morning from 25 to 14.
+for 30 days and renews it with requests the live board can spare. It is used to:
+
+- add the time a moving train usually still loses or makes up before Bolarum. RailRadar's
+  board only adds the delay at the last station to the timetable. Closer than an hour
+  this counts less, and at the station not at all.
+- add the full average delay to a train that has not started, and never expect it sooner
+  than its journey from the first station takes.
+
+The gate is about 250 m south of the station. A northbound train is off it when it
+arrives, a southbound one only when it leaves, so the two shut it for different times.
+
+## How likely the gate is shut
+
+`chance` in `/api/state` is how likely the gate is shut in each of the next 60 minutes. It
+spreads each train's arrival by how wrong forecasts were for past trains as far away
+(`ERRORS_LIVE` and `ERRORS_TIMETABLE` in `gate.py`), then adds up all trains.
+
+These tables, the stop lengths and the figures below come from the real station times of
+205 past runs (`/v1/trains/{number}/live?date=`, which goes back 30 days).
 
 ## Checked so far
 
 - On 2026-12-26 and 27, 50 of the 58 trains that ran were seen live. Trains that have
   not left their first station have no live data, so they count as timetable only. Most
   go live in the last hour: 20 of 22 were live under 15 minutes away, 23 of 51 at 1 to 2 hours.
-- By 2026-12-27, live forecasts were typically 8 minutes off (12 of 15 within 10
-  minutes) and others 10 minutes off (9 of 18). The Questions view shows the current figures.
+- Mean error of the arrival time, on the 205 past runs, before and after the change of 2026-12-31.
+  Moving trains: 30 to 60 minutes ahead 14 to 11 minutes, 1 to 2 hours 19 to 13, over 2 hours
+  31 to 23. Under 30 minutes it stayed at about 9, with half within 4. Not started: 19 to 15.
+- A plain shut or open for a given minute is wrong too often to trust, so the page gives a
+  chance. Tested on days left out of the tables, for a moving train up to 15 minutes ahead,
+  its squared error is 24% below always saying the average. The old yes or no was 27% above.
 - `runDays` is the day a train leaves its first station. Overnight trains land on the right day.
 
 ## Not yet proven
 
-- How long the forecast windows should be: 5 minutes either way for live trains and
-  10 for others. The figures above are from few trains, and are wider than that for many.
-- The starting guesses: shut 3 minutes before a train arrives, open 2 minutes
-  after it leaves. Ten "it just shut" or "it just opened" reports replace each.
+- When the gate itself moves. The figures above are about trains. The starting guesses: shut
+  3 minutes before a train arrives, open 1 minute after it is off the gate. For each "it just
+  shut" or "it just opened" report, the tracker looks up when that train really came, with a
+  spare request. The guess counts as five reports, so it gives way as reports come in.
+- Trains that pass without stopping have no recorded time at Bolarum, so they could not be checked.
 - The Telugu and Hindi text needs a check by a native reader.
 - Goods trains are not in any feed. Only reports show them until a camera is added.

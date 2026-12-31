@@ -9,7 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from .feed import occurrences
-from .gate import CLEAR_S, LEAD_S, Report, Train
+from .gate import CLEAR_S, DWELL_OTHER_S, DWELL_S, LEAD_S, Habit, Report, Train, expect, stop_s
 
 # Row level security without policies keeps Supabase's public web API out of these tables.
 SCHEMA = """
@@ -36,11 +36,20 @@ CREATE TABLE subscriptions (
   alerted TEXT DEFAULT '', waiting_since BIGINT);
 """ + "".join(f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;\n" for t in (
     "meta", "timetable", "train_info", "history", "forecasts", "departures", "runs", "reports", "subscriptions"))
+# Columns added after the first release, for databases made before them.
+# past: Habit.past. here: at the station or gone. number and sched: the train a report is about.
+# sample_s: the lead or clearing time a report shows. checked: that train's real time was looked up.
+ADDED = """
+ALTER TABLE history ADD COLUMN past JSONB, ADD COLUMN south BOOLEAN;
+ALTER TABLE runs ADD COLUMN here BOOLEAN;
+ALTER TABLE reports ADD COLUMN number TEXT, ADD COLUMN sched BIGINT, ADD COLUMN checked BOOLEAN DEFAULT FALSE;
+"""
 FRESH_S = 900
 SAME_RUN_S = 6 * 3600
 BOARD_BACK_S = 2 * 3600  # the board may drop trains scheduled longer ago than this, even if they are still to come
 MIN_RUNS = 5
-MIN_SAMPLES = 10
+GUESS_WEIGHT = 5  # the starting guess counts as this many reports
+MAX_SAMPLE_S = 900  # a report further than this from the real train was about something else
 MAX_AVERAGE_MIN = 180  # above this the average is one or two freak runs of a rare special train
 KEEP_FORECASTS_S = 30 * 86400
 
@@ -70,6 +79,9 @@ class Store:
         with self.locked():
             if self.db.execute("SELECT to_regclass('meta') AS t").fetchone()["t"] is None:
                 self.db.execute(SCHEMA)
+            if not self.db.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'reports' "
+                                   "AND column_name = 'checked' AND table_schema = current_schema()").fetchone():
+                self.db.execute(ADDED)
 
     def insert(self, table: str, rows: list[dict], conflict: str = "") -> None:
         """Insert all rows in one request. Keys that are not columns are ignored."""
@@ -94,7 +106,7 @@ class Store:
             self.insert("train_info", rows)
 
     def save_board(self, rows: list[dict], now: int) -> None:
-        delays = self.delays()
+        habits = self.habits()
         known_runs: dict[str, dict[int, int]] = {}
         for r in self.db.execute("SELECT number, sched, updated FROM runs WHERE sched > %s",
                                  (min(r["sched"] for r in rows) - SAME_RUN_S,)):
@@ -109,9 +121,7 @@ class Store:
             if r["left"]:
                 departures[key] = r
             elif not r["cancelled"]:
-                known = r["live"] or r["delay_min"]
-                shift = 0 if known else delays.get(r["number"], (0, 0))[1] * 60
-                forecasts[key] = r | {"dep": r["dep"] + shift}
+                forecasts[key] = r | {"dep": expect(r, habits.get(r["number"]) or Habit())[1]}
             if seen.get(sched, 0) > now:
                 continue  # an older board, loaded late
             seen[sched] = now
@@ -123,7 +133,7 @@ class Store:
         self.insert("runs", list(runs.values()),
                     "ON CONFLICT (number, sched) DO UPDATE SET name = excluded.name, arr = excluded.arr, "
                     "dep = excluded.dep, delay_min = excluded.delay_min, live = excluded.live, "
-                    "cancelled = excluded.cancelled, updated = excluded.updated")
+                    "cancelled = excluded.cancelled, updated = excluded.updated, here = excluded.here")
         self.db.execute("DELETE FROM forecasts WHERE at < %s", (now - KEEP_FORECASTS_S,))
 
     def feed_ok(self, now: int) -> bool:
@@ -133,27 +143,35 @@ class Store:
         return self.db.execute("SELECT 1 FROM timetable LIMIT 1").fetchone() is not None
 
     def save_history(self, number: str, h: dict, now: int) -> None:
-        self.db.execute("INSERT INTO history VALUES (%s, %s, %s, %s) ON CONFLICT (number) DO UPDATE SET "
-                        "delay = excluded.delay, on_time = excluded.on_time, at = excluded.at",
-                        (number, h["delay"], h["on_time"], now))
+        old = self.db.execute("DELETE FROM history WHERE number = %s AND at <= %s RETURNING south", (number, now)).fetchone()
+        if old and h.get("south") is None:
+            h = h | {"south": old["south"]}  # a train without past data can have a direction from the seed
+        self.insert("history", [h | {"number": number, "at": now}], "ON CONFLICT DO NOTHING")
 
     def history_due(self, before: int) -> dict | None:
         """The train whose past average is missing or oldest, if it was read before this time."""
         row = self.db.execute(
-            "SELECT t.number, t.dep, i.day FROM timetable t JOIN train_info i USING (number) "
+            "SELECT t.number, t.arr, t.dep, i.day FROM timetable t JOIN train_info i USING (number) "
             "LEFT JOIN history h USING (number) WHERE coalesce(h.at, 0) < %s ORDER BY coalesce(h.at, 0) LIMIT 1",
             (before,)).fetchone()
         return row
 
-    def delays(self) -> dict[str, tuple[int, int]]:
-        """For each train, minutes it is usually late, and minutes to add to its timetable.
-
-        RailRadar's figure is an average, which a few very late runs pull up. Adding half of it was closest
-        on 2026-12-26, and a train is then rarely earlier than forecast.
-        """
-        out = {r["number"]: (r["delay"], round(r["delay"] / 2)) for r in self.db.execute(
+    def delays(self) -> dict[str, int]:
+        """Minutes each train is usually late: RailRadar's average, or what was seen here if it has none."""
+        return self._seen_delays() | {r["number"]: r["delay"] for r in self.db.execute(
             "SELECT number, delay FROM history WHERE delay <= %s", (MAX_AVERAGE_MIN,))}
-        return out | {n: (d, d) for n, d in self._seen_delays().items()}
+
+    def habits(self) -> dict[str, Habit]:
+        delays = self.delays()
+        out = {}
+        for r in self.db.execute("SELECT number, type, halt, past, south FROM timetable "
+                                 "LEFT JOIN train_info USING (number) LEFT JOIN history USING (number)"):
+            late = delays.get(r["number"])
+            past = r["past"] or [] if late is not None else []
+            out[r["number"]] = Habit(
+                past, past[-1][1] if past else late or 0,
+                DWELL_S.get(r["type"], DWELL_OTHER_S) if r["halt"] and r["type"] else None, r["south"] is not False)
+        return out
 
     def _seen_delays(self) -> dict[str, int]:
         rows = self.db.execute(
@@ -164,41 +182,46 @@ class Store:
 
     def trains(self, start: int, end: int, now: int) -> list[Train]:
         """Trains expected at the station between start and end, best estimate for each."""
-        delays = self.delays()
+        delays, habits = self.delays(), self.habits()
         out = []
         seen: dict[str, list[int]] = {}
         board_at = int(self.get("board_at"))
         for r in self.db.execute("SELECT * FROM runs WHERE dep >= %s", (start - 86400,)).fetchall():
-            late, add = delays.get(r["number"], (None, 0))
             seen.setdefault(r["number"], []).append(r["sched"])
             if r["cancelled"]:
                 continue
-            if r["updated"] < board_at < r["arr"] and r["sched"] > board_at - BOARD_BACK_S:
-                continue  # gone from the newest board, so it passed earlier than expected
+            gone = r["updated"] < board_at and r["sched"] > board_at - BOARD_BACK_S
+            if gone and r["arr"] > board_at:
+                continue  # passed earlier than expected
             known = r["live"] or r["delay_min"]  # a train still waiting at its origin can already be late
-            shift = 0 if known else add * 60
+            habit = habits.get(r["number"]) or Habit()
+            arr, dep = expect(r, habit)
             out.append(Train(
-                r["number"], r["name"], r["sched"], r["arr"] + shift, r["dep"] + shift,
-                live=r["live"] and now - r["updated"] <= FRESH_S,
-                delay_min=r["delay_min"] if known else None, usual_delay_min=late))
+                r["number"], r["name"], r["sched"], arr, dep, live=r["live"] and now - r["updated"] <= FRESH_S,
+                delay_min=r["delay_min"] if known else None, usual_delay_min=delays.get(r["number"]),
+                south=habit.south, here=bool(r["here"]) or gone))
         for row in self.db.execute("SELECT * FROM timetable").fetchall():
-            late, add = delays.get(row["number"], (None, 0))
-            shift = add * 60
+            habit = habits[row["number"]]
             for arr, dep in occurrences(row, start - 43200, end):
                 if any(abs(dep - s) < SAME_RUN_S for s in seen.get(row["number"], [])):
                     continue  # the live board already has this run
-                out.append(Train(row["number"], row["name"], dep, arr + shift, dep + shift,
-                                 live=False, usual_delay_min=late))
+                out.append(self._usual(row, arr, dep, habit, delays.get(row["number"])))
         return sorted((t for t in out if t.dep >= start and t.arr <= end), key=lambda t: t.arr)
+
+    def _usual(self, row: dict, arr: int, dep: int, habit: Habit, late: int | None) -> Train:
+        """A timetable train moved by how late it usually is."""
+        new = arr + habit.usual * 60
+        return Train(row["number"], row["name"], dep, new, new + stop_s(arr, dep, habit), live=False,
+                     usual_delay_min=late, south=habit.south)
 
     def timetable_trains(self, start: int, end: int) -> list[Train]:
         """Timetable trains moved by how late they usually are. No live data."""
         out = []
-        delays = self.delays()
+        habits = self.habits()
         for r in self.db.execute("SELECT * FROM timetable").fetchall():
-            add = delays.get(r["number"], (0, 0))[1] * 60
-            out += [Train(r["number"], r["name"], dep, arr + add, dep + add, live=False)
-                    for arr, dep in occurrences(r, start - add, end - add)]
+            habit = habits[r["number"]]
+            add = habit.usual * 60
+            out += [self._usual(r, arr, dep, habit, None) for arr, dep in occurrences(r, start - add, end - add)]
         return out
 
     # past record
@@ -207,7 +230,7 @@ class Store:
         rows = self.db.execute(
             "SELECT number, name, type, source, destination, halt, days, dep, on_time "
             "FROM timetable JOIN train_info USING (number) LEFT JOIN history USING (number) ORDER BY dep")
-        return [r | {"usual": delays.get(r["number"], (None, 0))[0]} for r in rows]
+        return [r | {"usual": delays.get(r["number"])} for r in rows]
 
     def past_days(self, now: int) -> list[dict]:
         """How late trains ran on each of the last 14 days, by the last time each was seen."""
@@ -239,22 +262,41 @@ class Store:
     # reports
     def add_report(self, r: Report, judged: dict) -> None:
         self.db.execute(
-            "INSERT INTO reports (at, kind, source, device, ip, error_s, sample_s, live, unscheduled) "
-            "VALUES (%(at)s, %(kind)s, 'person', %(device)s, %(ip)s, %(error_s)s, %(sample_s)s, %(live)s, %(unscheduled)s)",
+            "INSERT INTO reports (at, kind, source, device, ip, error_s, number, sched, live, unscheduled) VALUES (%(at)s, "
+            "%(kind)s, 'person', %(device)s, %(ip)s, %(error_s)s, %(number)s, %(sched)s, %(live)s, %(unscheduled)s)",
             vars(r) | judged)
 
     def reports_since(self, at: int) -> list[Report]:
         rows = self.db.execute("SELECT at, kind, device, ip FROM reports WHERE at >= %s ORDER BY at, id", (at,))
         return [Report(**r) for r in rows]
 
+    def report_due(self, now: int) -> dict | None:
+        """A report whose train has passed by now but whose real time was not looked up. RailRadar keeps 30 days."""
+        return self.db.execute(
+            "SELECT r.id, r.number, r.sched, i.day FROM reports r JOIN train_info i USING (number) "
+            "WHERE NOT r.checked AND r.at BETWEEN %s AND %s ORDER BY r.at LIMIT 1",
+            (now - 25 * 86400, now - 7200)).fetchone()
+
+    def check_report(self, id: int, actual: tuple[int, int] | None) -> None:
+        """Store the lead or clearing time a report shows, now that the train's real time is known."""
+        r = self.db.execute("SELECT reports.at, kind, south FROM reports LEFT JOIN history USING (number) WHERE id = %s",
+                            (id,)).fetchone()
+        sample = None
+        if actual:
+            arr, dep = actual
+            sample = arr - r["at"] if r["kind"] == "just_shut" else r["at"] - (arr if r["south"] is False else dep)
+            if abs(sample) > MAX_SAMPLE_S:
+                sample = None
+        self.db.execute("UPDATE reports SET checked = TRUE, sample_s = %s WHERE id = %s", (sample, id))
+
     def timings(self) -> tuple[int, int]:
-        """Learned lead and clearing time, or the starting guesses."""
+        """Lead and clearing time: the middle of the starting guess and what checked reports show."""
         out = []
         for kind, default in (("just_shut", LEAD_S), ("just_opened", CLEAR_S)):
             rows = self.db.execute(
-                "SELECT sample_s FROM reports WHERE kind = %s AND live ORDER BY at DESC LIMIT 50",
-                (kind,)).fetchall()
-            out.append(round(median(r["sample_s"] for r in rows)) if len(rows) >= MIN_SAMPLES else default)
+                "SELECT sample_s FROM reports WHERE kind = %s AND checked AND sample_s IS NOT NULL "
+                "ORDER BY at DESC LIMIT 50", (kind,)).fetchall()
+            out.append(round(median([r["sample_s"] for r in rows] + [default] * GUESS_WEIGHT)))
         return out[0], out[1]
 
     def accuracy(self, now: int) -> dict:
