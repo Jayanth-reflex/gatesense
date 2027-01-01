@@ -238,7 +238,7 @@ async def state(response: Response):
         "status": gate.status(now, reports, closures, ok),
         "closures": [{
             "shut": c.shut, "open": c.open, "live": c.live,
-            "trains": [t.name for t in c.trains],
+            "trains": [f"{t.number} {t.name}" for t in c.trains],
         } for c in closures if c.open > now],
         # For each of the next minutes, how likely the gate is shut.
         "chance": [round(gate.chance_shut(now + m * 60, now, around, *timings), 2) for m in range(CHANCE_MIN + 1)],

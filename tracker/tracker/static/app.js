@@ -280,10 +280,10 @@ function drawTrains() {
     const [h, m] = x.dep.split(":");
     const run = live.get(x.number);
     const days = x.days.length === 7 ? t("daily") : t("runs", { d: [...x.days].map((d) => TEXT[lang].weekdays[d]).join(", ") });
-    const facts = [x.name, t("no", { n: x.number, x: kind(x.type) }), t(x.halt ? "stops" : "passes"), days, usual(x.usual)];
+    const facts = [x.name, t(x.halt ? "stops" : "passes"), days, usual(x.usual)];
     if (x.on_time !== null) facts.push(t("share", { p: Math.round(x.on_time) }));
     const time = everything || !run ? h * 3600 + m * 60 - 19800 : run.dep;
-    const head = el("summary", [el("b", clock(time)), el("span", `${x.source} → ${x.destination}`), el("small", kind(x.type))]);
+    const head = el("summary", [el("b", clock(time)), el("span", `${x.source} → ${x.destination}`), el("small", t("no", { n: x.number, x: kind(x.type) }))]);
     if (run) {
       const how = !run.live ? t("not_started")
         : `${t("on_way")}, ${run.delay > 0 ? t("late", { m: run.delay }) : run.delay < 0 ? t("early", { m: -run.delay }) : t("on_time")}`;
@@ -377,7 +377,7 @@ function drawFacts() {
   add("q_kinds", t("r_kinds", { a: kinds[0][0], n: kinds[0][1] }), list(kinds));
 
   if (known.length) {
-    const ranked = most(known.map((x) => [x.name, x.usual, min(x.usual)]));
+    const ranked = most(known.map((x) => [`${x.number} ${x.name}`, x.usual, min(x.usual)]));
     add("q_who", t("r_who", { a: ranked[0][0], m: ranked[0][1] }),
       el("h4", t("most_late")), list(ranked.slice(0, 5)), el("h4", t("least_late")), list(ranked.slice(-5).reverse(), ranked[0][1]),
       el("h4", t("by_kind")), list(most(groups((x) => kind(x.type)))));
