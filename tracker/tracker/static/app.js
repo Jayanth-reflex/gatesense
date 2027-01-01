@@ -166,7 +166,7 @@ function drawTimes() {
     const text = el("div", [el("b", r === odd && !r.trains ? t("plan_now") : whenText(r)),
       el("p", t(r.trains ? "t_shut" : "t_open") + (r.to ? ` ${t("for_min", { d: duration(Math.max(1, Math.round((r.to - r.from) / 60))) })}` : ""))]);
     if (r === odd) text.lastChild.textContent = t(r.trains ? "s_soon" : "s_shut_seen");
-    if (r.trains) text.append(el("small", r.trains.join(", ")), el("small", t(r.live ? "tag_live" : "tag_table")));
+    if (r.trains) text.append(el("small", r.trains.map((x) => x.replace(" ", "\u00a0")).join(", ")), el("small", t(r.live ? "tag_live" : "tag_table")));
     return el("li", [icon(r === odd ? (r.trains ? "maybe" : "shut") : r.trains ? "shut" : "open"), text]);
   });
   $("best").replaceChildren(...feed.ok && free ? [el("span", t("best")), el("strong", whenText(free))] : []);
