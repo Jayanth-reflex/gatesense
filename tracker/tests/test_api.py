@@ -57,7 +57,7 @@ def test_without_a_feed_it_says_not_sure(client):
 def test_feed_drives_status_and_is_not_called_again_too_soon(client):
     feed = main.app.state.core.feed = FakeFeed()
     s = client.get("/api/state").json()
-    assert s["status"]["state"] == "likely_shut" and s["closures"][0]["trains"] == ["Here"]
+    assert s["status"]["state"] == "likely_shut" and s["closures"][0]["trains"] == ["1 Here"]
     assert len(s["chance"]) == 61 and s["chance"][0] == 1 and s["chance"][60] == 0
     client.get("/api/state")
     assert feed.calls == 2
