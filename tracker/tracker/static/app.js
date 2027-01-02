@@ -2,12 +2,16 @@ const $ = (id) => document.getElementById(id);
 const TWO_HOURS = 7200;
 const VIEWS = ["now", "trip", "trains", "facts"];
 const PLANS = [0, 5, 10, 15, 20, 30];
-let lang = localStorage.lang || navigator.languages.map((l) => l.slice(0, 2)).find((l) => l in TEXT) || "en";
+let lang = saved.lang in TEXT ? saved.lang : navigator.languages.map((l) => l.slice(0, 2)).find((l) => l in TEXT) || "en";
+const OLD_MS = 180000; // older than this, the forecast is no longer shown
+const IDLE_MS = 1800000; // after this long without a touch, stop asking: each answer can cost a train request
 let state = null;
+let problem = "loading"; // why there is no state
 let loadedAt = 0;
+let touchedAt = Date.now();
 let insights = null;
 
-const t = (key, values = {}) => TEXT[lang][key].replace(/\{(\w+)\}/g, (_, k) => values[k]);
+const t = (key, values = {}) => (TEXT[lang][key] ?? "").replace(/\{(\w+)\}/g, (_, k) => values[k]);
 const clock = (ts, options = { hour: "numeric", minute: "2-digit" }) =>
   new Intl.DateTimeFormat(`${lang}-IN`, { ...options, timeZone: "Asia/Kolkata" }).format(ts * 1000);
 // Hour of the day in IST. 00:00 IST is 18:30 UTC the day before.
@@ -15,7 +19,7 @@ const hourName = (h) => clock(h * 3600 - 19800, { hour: "numeric" });
 const hours = (a, b) => t("span", { a: hourName(a), b: hourName(b % 24) });
 const dayName = (i) => clock((i + 4) * 86400, { weekday: "long" }); // 5 January 1970 was a Monday
 const today = () => (new Date(Date.now() + 19800000).getUTCDay() + 6) % 7;
-const nowTs = () => state.now + Math.round((performance.now() - loadedAt) / 1000);
+const nowTs = () => state.now + Math.round((Date.now() - loadedAt) / 1000);
 const sum = (list) => list.reduce((a, b) => a + b, 0);
 const median = (list) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const el = (tag, content, cls) => {
@@ -59,9 +63,14 @@ const usual = (m) => m === null ? t("no_past") : m > 0 ? t("usually", { m }) : t
 
 // The address holds the open page and its choice, such as #trip/5 or #trains/all.
 function route() {
-  const [name, arg] = decodeURIComponent(location.hash.slice(1)).split("/");
+  const [name, arg] = location.hash.slice(1).split("/");
   return { view: VIEWS.includes(name) ? name : "now", arg };
 }
+
+const needsState = () => ["now", "trains"].includes(route().view);
+const idle = () => Date.now() - touchedAt > IDLE_MS;
+// Screen readers read these parts again at every change, so leave them alone when nothing changed.
+const say = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
 
 function press(group, value) {
   for (const b of $(group).children) b.setAttribute("aria-pressed", b.value === String(value));
@@ -82,7 +91,7 @@ function drawText() {
     box.checked = checked.length ? checked[i] : i < 5;
     return el("label", [box, name]);
   }));
-  const plan = PLANS.includes(+localStorage.plan) ? +localStorage.plan : 10;
+  const plan = PLANS.includes(+saved.plan) ? +saved.plan : 10;
   $("plan").replaceChildren(...PLANS.map((m) => {
     const box = el("input");
     box.type = "radio";
@@ -106,16 +115,18 @@ function drawStatus() {
   const now = nowTs();
   const current = closures.find((c) => c.shut <= now && now < c.open);
   const next = closures.find((c) => c.shut > now);
-  const name = s.state === "no_train_due" && current ? "likely_shut" : s.state; // a short opening inside a joined closure
+  const name = s.state === "no_train_due" && current ? "likely_shut" // a short opening inside a joined closure
+    : s.state === "likely_shut" && !current ? (feed.ok ? "no_train_due" : "not_sure") // it ended since the last answer
+    : s.state;
   const p = chance(now);
   const soon = name === "no_train_due" && (p >= POSSIBLE || next && next.shut - now <= 300);
-  const [look, title] = soon ? ["maybe", "s_soon"] : name === "likely_shut" && p < LIKELY ? ["maybe", "s_maybe"] : {
+  const [look, title] = soon ? ["maybe", "s_soon"] : name === "likely_shut" && (p < LIKELY || !feed.ok) ? ["maybe", "s_maybe"] : {
     shut: ["shut", "s_shut_seen"], open: ["open", "s_open_seen"], likely_shut: ["shut", "s_shut"],
     no_train_due: ["open", "s_open"], not_sure: ["unknown", "s_unknown"],
   }[name];
   const until = name === "likely_shut" || look === "shut" ? current?.open : look !== "unknown" && feed.ok && !current ? next?.shut : undefined;
   $("status").dataset.look = look;
-  $("headline").textContent = t(title);
+  say("headline", t(title));
   $("lead").textContent = until ? t(current ? "should_open" : "next_shut") : "";
   $("count").replaceChildren(...until ? [el("strong", duration(Math.max(1, Math.round((until - now) / 60)))), el("span", t("at_time", { t: clock(until) }))] : []);
   $("basis").textContent = s.people
@@ -133,8 +144,8 @@ function drawPlan() {
   // What people see at the gate now counts more than the forecast.
   const [look, title, note] = wait <= 5 && status.state === "shut" && !hit ? ["shut", t("s_shut_seen"), t("a_seen_shut")]
     : wait <= 5 && status.state === "open" && hit ? ["maybe", t("a_maybe", { t: clock(at) }), t("a_maybe_why")]
-    : !feed.ok ? ["unknown", t("s_unknown"), t("b_none")]
-    : hit && p >= LIKELY ? ["shut", t("a_shut", { t: clock(at) }), t("a_shut_wait", { t: clock(hit.open) })]
+    : !feed.ok && !hit ? ["unknown", t("s_unknown"), t("b_none")]
+    : hit && feed.ok && p >= LIKELY ? ["shut", t("a_shut", { t: clock(at) }), t("a_shut_wait", { t: clock(hit.open) })]
     : hit || p >= POSSIBLE ? ["maybe", t("a_maybe", { t: clock(at) }), t("a_maybe_why")]
     : ["open", t("a_open", { t: clock(at) }), next ? t("a_open_next", { t: clock(next.shut) }) : t("a_open_long")];
   const seen = wait <= 5 && ["shut", "open"].includes(status.state);
@@ -142,6 +153,7 @@ function drawPlan() {
 }
 
 function answer(look, title, note) {
+  if ($("verdict").textContent === `${title} ${note}`) return;
   $("verdict").replaceChildren(icon(look === "unknown" ? "maybe" : look), el("p", [el("strong", title), " ", note]));
 }
 
@@ -170,40 +182,53 @@ function drawTimes() {
     return el("li", [icon(r === odd ? (r.trains ? "maybe" : "shut") : r.trains ? "shut" : "open"), text]);
   });
   $("best").replaceChildren(...feed.ok && free ? [el("span", t("best")), el("strong", whenText(free))] : []);
-  $("times").replaceChildren(...feed.ok ? items.slice(0, 4) : [el("li", el("p", t("b_none")))]);
+  // Without live data the timetable can still say when a train is due, but not that the gate is open.
+  const due = items.filter((_, i) => rows[i].trains).slice(0, 4);
+  $("times").replaceChildren(...feed.ok ? items.slice(0, 4) : due.length ? due : [el("li", el("p", t("b_none")))]);
   $("times-later").replaceChildren(...items.slice(4));
   $("times-more").hidden = !feed.ok || items.length <= 4;
   $("updated").textContent = feed.updated ? t("updated", { t: clock(feed.updated) }) : "";
 }
 
 function drawNow() {
-  if (!state) return;
+  // An old answer must not stay on screen looking current.
+  if (state && Date.now() - loadedAt > OLD_MS) [state, problem] = [null, idle() ? "b_idle" : "b_offline"];
+  if (!state) {
+    const wait = problem === "loading";
+    $("status").dataset.look = wait ? "wait" : "unknown";
+    say("headline", t(wait ? "loading" : "s_unknown"));
+    $("basis").textContent = wait ? "" : t(problem);
+    for (const id of ["lead", "count", "best", "times", "times-later", "updated"]) $(id).replaceChildren();
+    $("times-more").hidden = true;
+    if (!wait) answer("unknown", t("s_unknown"), t(problem));
+    return;
+  }
   drawStatus();
   drawPlan();
   drawTimes();
 }
 
+let asking = 0;
 async function load(fresh) {
+  const id = ++asking;
+  let r = null;
   try {
-    const r = await fetch(fresh ? `api/state?fresh=${Date.now()}` : "api/state");
+    r = await fetch(fresh ? `api/state?fresh=${Date.now()}` : "api/state", { signal: AbortSignal.timeout(10000) });
     if (!r.ok) throw new Error(r.status);
-    state = await r.json();
+    const next = await r.json();
+    if (!fresh && state && next.now <= state.asked) return; // a saved copy, no newer than the answer on screen
+    state = next;
     state.closures = joined(state.closures);
     state.asked = state.now;
     state.now += Number(r.headers.get("age")); // a saved copy can be some seconds old
-    loadedAt = performance.now();
+    loadedAt = Date.now();
     $("alert-section").hidden = !state.push_key;
-    drawNow();
   } catch {
-    // An old answer must not stay on screen looking current.
+    if (id !== asking) return; // a newer request decides
     state = null;
-    $("status").dataset.look = "unknown";
-    $("headline").textContent = t("s_unknown");
-    $("basis").textContent = t("b_offline");
-    for (const id of ["lead", "count", "best", "times", "updated"]) $(id).replaceChildren();
-    $("times-more").hidden = true;
-    answer("unknown", t("s_unknown"), t("b_offline"));
+    problem = r ? "b_none" : "b_offline";
   }
+  drawNow();
   if (route().view === "trains") show();
 }
 
@@ -237,7 +262,7 @@ function drawTrip() {
       return el("li", [icon(look), text]);
     }));
   }
-  const picked = Number(route().arg || today());
+  const picked = week[route().arg] ? Number(route().arg) : today();
   const d = week[picked];
   press("day", picked);
   const quiet = [...d.gaps].sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
@@ -275,7 +300,10 @@ function drawTrains() {
     const known = new Map(list.map((x) => [x.number, x]));
     list = [...live.values()].filter((x) => known.has(x.number)).map((x) => known.get(x.number));
   }
-  $("train-count").textContent = list.length ? t("count", { n: list.length }) : t(everything ? "no_match" : "none_coming");
+  $("train-count").textContent = list.length ? t("count", { n: list.length }) : t(everything ? "no_match" : state ? "none_coming" : problem);
+  // The list is drawn again every minute. Keep what the visitor opened, and their place.
+  const open = new Set([...$("trains").querySelectorAll("details[open]")].map((d) => d.dataset.number));
+  const at = $("trains").contains(document.activeElement) && document.activeElement.parentElement.dataset.number;
   $("trains").replaceChildren(...list.map((x) => {
     const [h, m] = x.dep.split(":");
     const run = live.get(x.number);
@@ -285,14 +313,18 @@ function drawTrains() {
     const time = everything || !run ? h * 3600 + m * 60 - 19800 : run.dep;
     const head = el("summary", [el("b", clock(time)), el("span", `${x.source} → ${x.destination}`), el("small", t("no", { n: x.number, x: kind(x.type) }))]);
     if (run) {
-      const how = !run.live ? t("not_started")
+      const how = !run.live ? t(state.feed.ok ? "not_started" : "tag_table")
         : `${t("on_way")}, ${run.delay > 0 ? t("late", { m: run.delay }) : run.delay < 0 ? t("early", { m: -run.delay }) : t("on_time")}`;
       head.append(el("span", how, !run.live ? "tag plain" : run.delay > 10 ? "tag late" : "tag"));
     } else {
       head.append(el("small", usual(x.usual)));
     }
-    return el("li", el("details", [head, el("ul", facts.map((f) => el("li", f)))]));
+    const details = el("details", [head, el("ul", facts.map((f) => el("li", f)))]);
+    details.dataset.number = x.number;
+    details.open = open.has(x.number);
+    return el("li", details);
   }));
+  if (at) $("trains").querySelector(`[data-number="${at}"] summary`)?.focus();
 }
 
 // Questions
@@ -321,9 +353,10 @@ function drawFacts() {
 
   const { live, timetable } = errors;
   const checked = [];
-  if (live.n && timetable.n) checked.push(el("p", t("x_trust", { a: live.within_10, b: live.n, c: timetable.within_10, d: timetable.n })));
+  const enough = Math.min(live.n, timetable.n) >= 5;
+  if (enough) checked.push(el("p", t("x_trust", { a: live.within_10, b: live.n, c: timetable.within_10, d: timetable.n })));
   if (taps.taps) checked.push(el("p", t("x_taps", { c: taps.close, n: taps.taps })));
-  add("q_trust", live.n && timetable.n ? t("r_trust", { a: live.typical, b: timetable.typical }) : t("r_trust_none"), ...checked);
+  add("q_trust", enough ? t("r_trust", { a: live.typical, b: timetable.typical }) : t("r_trust_none"), ...checked);
 
   const last = past.find((d) => d.late !== null);
   const table = el("table", [el("thead", el("tr", ["day", "seen", "typical", "very", "cancelled"].map((k) => {
@@ -355,7 +388,7 @@ function drawFacts() {
     add("q_week", bad.length ? t("r_week", { d: bad.join(", ") }) : t("r_week_none", { n: Math.round(sum(weekday.map((g) => g.late)) / recorded * 10) }),
       much(), list(weekday.map((g, i) => row(dayName(i), g)), 1));
     const why = [[holiday, "r_holiday"], [rain, "r_rain"]].filter(([g]) => g.clear > 0).map(([, k]) => t(k));
-    add("q_holiday", why.length ? why.join(" ") : t(Math.min(holiday.days, rain.days) < 4 ? "r_holiday_few" : "r_holiday_none", { h: holiday.days, r: rain.days }),
+    add("q_holiday", why.length ? why.join(" ") : t(Math.min(holiday.days, rain.days) < 8 ? "r_holiday_few" : "r_holiday_none", { h: holiday.days, r: rain.days }),
       much(), list([row(t("holidays"), holiday), row(t("ordinary"), ordinary), row(t("rainy"), rain), row(t("dry"), dry)], 1));
     if (ran.length) {
       const date = (d) => clock(Date.parse(d.day) / 1000, { weekday: "short", day: "numeric", month: "short" });
@@ -397,6 +430,11 @@ function drawFacts() {
   $("facts").replaceChildren(...facts);
 }
 
+let asked = null; // one request for the insights, however many views wait for it
+const getInsights = () => asked ??= fetch("api/insights", { signal: AbortSignal.timeout(20000) })
+  .then((r) => r.ok ? r.json() : null).catch(() => null)
+  .then((data) => { if (!data?.trains.length) asked = null; return asked && data; });
+
 async function show() {
   const { view } = route();
   document.title = `${t(`nav_${view}`)} - ${t("title")}`;
@@ -410,16 +448,13 @@ async function show() {
   if (!insights) {
     $("load-note").textContent = t("loading");
     $(`view-${view}`).hidden = true; // its buttons need the data
-    const r = await fetch("api/insights").catch(() => null);
-    const data = r?.ok ? await r.json() : null;
-    if (!data?.trains.length) {
-      if (route().view === view) $("load-note").textContent = t("load_failed");
-      return;
-    }
-    insights = data;
+    insights = await getInsights();
+    if (route().view !== view) return;
+    if (!insights) return $("load-note").textContent = t("load_failed");
     return show();
   }
-  if (view === "trains") {
+  if (view === "trains" && $("type").lang !== lang) {
+    $("type").lang = lang;
     const type = $("type").value;
     $("type").replaceChildren(new Option(t("all"), ""), ...[...new Set(insights.trains.map((x) => x.type))].map((x) => new Option(kind(x), x)));
     $("type").value = type;
@@ -449,19 +484,23 @@ for (const b of $("tell-what").children) {
 }
 for (const b of $("tell-when").querySelectorAll("button")) {
   b.onclick = async () => {
-    b.disabled = true;
+    const buttons = $("tell-when").querySelectorAll("button");
+    for (const x of buttons) x.disabled = true;
     const just = { shut: "just_shut", open: "just_opened" }[seeing];
     const r = await post("api/report", { kind: b.value === "just" ? just : seeing });
-    b.disabled = false;
+    for (const x of buttons) x.disabled = false;
     $("tell-when").hidden = true;
     press("tell-what", "");
-    $("thanks").textContent = t(r?.ok ? "thanks" : r?.status === 429 ? "too_soon" : "failed");
-    load(true);
+    const open = seeing === "open";
+    if (r?.ok) await load(true);
+    // "Open" needs two people, so the first one must not be told that others see it.
+    $("thanks").textContent = t(r?.ok ? (open && state?.status.state !== "open" ? "thanks_open" : "thanks") : r?.status === 429 ? "too_soon" : "failed");
   };
 }
 
 const post = (url, body) => fetch(url, {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  signal: AbortSignal.timeout(10000),
 }).catch(() => null);
 const minutes = (id) => { const [h, m] = $(id).value.split(":"); return h * 60 + +m; };
 const chosen = () => ({
@@ -487,12 +526,12 @@ $("alerts").onsubmit = (e) => {
   e.preventDefault();
   const times = chosen();
   if (!times.days || times.to_min <= times.from_min) return $("alert-note").textContent = t("pick");
-  localStorage.alerts = JSON.stringify(times);
+  saved.alerts = JSON.stringify(times);
   subscribe(times, "saved");
 };
 // Waiting for one reopening keeps any saved warning times as they are.
 $("wait").onclick = () => subscribe(
-  { ...(JSON.parse(localStorage.alerts || "null") || { days: "", from_min: 0, to_min: 0 }), wait: true }, "waiting");
+  { ...(JSON.parse(saved.alerts || "null") || { days: "", from_min: 0, to_min: 0 }), wait: true }, "waiting");
 $("stop").onclick = async () => {
   const reg = await navigator.serviceWorker.ready;
   const sub = await reg.pushManager.getSubscription();
@@ -500,15 +539,16 @@ $("stop").onclick = async () => {
     await post("api/unsubscribe", { endpoint: sub.endpoint });
     await sub.unsubscribe();
   }
-  localStorage.removeItem("alerts");
+  delete saved.alerts;
   $("alert-note").textContent = t("stopped");
 };
 
-$("plan").onchange = (e) => { localStorage.plan = e.target.value; if (state) drawPlan(); };
-$("trip").value = localStorage.trip || "09:00";
-$("trip").onchange = () => { localStorage.trip = $("trip").value; drawTrip(); };
+$("plan").onchange = (e) => { saved.plan = e.target.value; if (state) drawPlan(); };
+$("trip").value = saved.trip || "09:00";
+$("trip").onchange = () => { saved.trip = $("trip").value; drawTrip(); };
 for (const [id, step] of [["earlier", -10], ["later", 10]]) {
   $(id).onclick = () => {
+    $("trip").value ||= "09:00"; // it can be cleared
     const at = (minutes("trip") + step + 1440) % 1440;
     $("trip").value = [Math.floor(at / 60), at % 60].map((n) => String(n).padStart(2, "0")).join(":");
     $("trip").onchange();
@@ -517,19 +557,35 @@ for (const [id, step] of [["earlier", -10], ["later", 10]]) {
 $("day").onclick = (e) => { if (e.target.value) go(`#trip/${e.target.value}`); };
 $("which").onclick = (e) => { if (e.target.type) go(e.target.value ? "#trains/all" : "#trains"); };
 $("q").oninput = $("type").onchange = drawTrains;
-$("lang").onclick = (e) => { if (e.target.value) { localStorage.lang = lang = e.target.value; drawText(); drawNow(); show(); } };
+$("lang").onclick = (e) => { if (e.target.value) { saved.lang = lang = e.target.value; drawText(); drawNow(); if (route().view !== "now") show(); } };
 $("theme").onclick = () => {
   // Going back to the device's own theme also goes back to following it.
-  if ($("theme").value === deviceTheme()) localStorage.removeItem("theme");
-  else localStorage.theme = $("theme").value;
+  if ($("theme").value === deviceTheme()) delete saved.theme;
+  else saved.theme = $("theme").value;
   setTheme();
   drawTheme();
 };
 deviceDark.onchange = () => { setTheme(); drawTheme(); };
-document.onvisibilitychange = () => { if (!document.hidden) load(); };
+const refresh = () => { if (needsState()) load(); };
+function touched() {
+  const was = idle();
+  touchedAt = Date.now();
+  if (was) refresh();
+}
+for (const type of ["pointerdown", "keydown", "scroll"]) addEventListener(type, touched, { passive: true });
+document.onvisibilitychange = () => {
+  if (document.hidden) return;
+  touchedAt = Date.now();
+  drawNow();
+  if (Date.now() - loadedAt > 15000) refresh();
+};
 // Moving focus only: #main in the address would change the page.
 document.querySelector(".skip").onclick = (e) => { e.preventDefault(); $("main").focus(); };
-window.onhashchange = () => { show(); scrollTo(0, 0); };
+window.onhashchange = () => {
+  if (Date.now() - loadedAt > 60000) refresh();
+  show();
+  scrollTo(0, 0);
+};
 
 drawText();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
@@ -537,8 +593,11 @@ if (!("serviceWorker" in navigator && "PushManager" in window)) {
   $("push-off").hidden = false;
   $("alerts").hidden = true;
 }
-$("headline").textContent = t("loading");
-load();
+refresh();
 show();
-setInterval(() => { if (!document.hidden) load(); }, 60000);
+setInterval(() => {
+  if (document.hidden || idle()) return;
+  if (needsState()) load();
+  else if (!insights) show(); // it failed before
+}, 60000);
 setInterval(() => { if (route().view === "now") drawNow(); }, 15000);

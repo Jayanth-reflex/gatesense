@@ -10,7 +10,6 @@ from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from py_vapid import Vapid
-from pywebpush import WebPushException, webpush
 
 from .feed import IST
 from .gate import OPEN_KINDS, Closure, Report
@@ -88,21 +87,29 @@ def due(sub: dict, now: int, closures: list[Closure], reports: list[Report]) -> 
 
 
 async def send_due(store: Store, key: Vapid, contact: str, now: int, closures: list[Closure]) -> None:
+    from pywebpush import WebPushException, webpush  # slow to load, and the hosted site never sends
+
     reports = store.reports_since(now - WAIT_LIMIT_S)
     for sub in store.subscriptions():
         if sub["waiting_since"] and now - sub["waiting_since"] > WAIT_LIMIT_S:
             store.update_subscription(sub["endpoint"], "waiting_since", None)
             sub["waiting_since"] = None
         for message, column, value in due(sub, now, closures, reports):
-            store.update_subscription(sub["endpoint"], column, value)
             info = {"endpoint": sub["endpoint"], "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]}}
             try:
                 await asyncio.to_thread(webpush, info, json.dumps(message), vapid_private_key=key,
                                         vapid_claims={"sub": contact}, ttl=NOTICE_S, timeout=10)
             except WebPushException as e:
-                if e.response is not None and e.response.status_code in (404, 410):
+                code = e.response.status_code if e.response is not None else 500
+                if code in (404, 410):
                     store.unsubscribe(sub["endpoint"])  # the browser dropped it
-                else:
-                    log.warning("push failed: %s", e)
+                    break
+                log.warning("push failed: %s", e)
+                if code >= 500:
+                    continue  # try again next round
             except OSError as e:
                 log.warning("push failed: %s", e)
+                continue
+            except Exception as e:  # a broken subscription must not stop the others
+                log.warning("push impossible: %r", e)
+            store.update_subscription(sub["endpoint"], column, value)

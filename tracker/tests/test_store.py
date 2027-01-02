@@ -102,13 +102,13 @@ def test_stale_feed_is_not_ok(store):
 def test_timing_is_learned_from_the_real_times_of_trains(store):
     store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
     judged = {"error_s": -60, "number": "1", "sched": NOON + 3660, "live": True, "unscheduled": False}
-    now = NOON + 9000
+    now = NOON + 30 * 3600
     for i in range(6):
-        store.add_report(Report(NOON + i, "just_shut", "a", "a"), judged)
-        due = store.report_due(now)
+        store.add_report(Report(NOON + i, "just_shut", "a", "a"), judged | {"sched": NOON + i * 86400})
+        (due,) = store.reports_due(now)
         assert due["number"] == "1" and store.timings() == (180 if i < 5 else 210, 60)
         store.check_report(due["id"], (NOON + i + 240, NOON + i + 300) if i < 5 else (NOON + 9000, NOON + 9060))
-    assert store.report_due(now) is None
+    assert store.reports_due(now) == []
     assert store.timings() == (210, 60)  # five guesses of 180 and five reports of 240. The sixth was not that train
     assert store.accuracy(NOON + 10) == {"taps": 6, "close": 6}
 
@@ -119,8 +119,58 @@ def test_a_report_of_opening_is_timed_from_when_the_train_is_off_the_gate(store)
     for south, sample in ((False, 120), (True, 20)):
         store.save_history("1", {"delay": 0, "on_time": None, "past": [[60, 0]], "south": south}, NOON)
         store.add_report(Report(NOON + 3720, "just_opened", "a", "a"), judged)
-        store.check_report(store.report_due(NOON + 12000)["id"], (NOON + 3600, NOON + 3700))
+        store.check_report(store.reports_due(NOON + 30 * 3600)[0]["id"], (NOON + 3600, NOON + 3700))
         assert store.db.execute("SELECT sample_s FROM reports ORDER BY id DESC").fetchone()["sample_s"] == sample
+
+
+def test_many_reports_of_one_train_count_once(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    judged = {"error_s": 0, "number": "1", "sched": NOON, "live": True, "unscheduled": False}
+    for i in range(12):
+        store.add_report(Report(NOON + i, "just_shut", "a", "a"), judged)
+    for r in store.reports_due(NOON + 30 * 3600):
+        store.check_report(r["id"], (NOON - 600, NOON - 540))
+    assert store.timings() == (180, 60)
+
+
+def test_a_southbound_train_at_the_station_still_has_to_cross(store):
+    item = board_item("1", "2026-12-23T12:00:00+05:30", 0, "at-station")
+    store.save_board(parse_board({"trains": [item]}), NOON + 120)
+    store.set("board_at", NOON + 120)
+    (t,) = store.trains(NOON, NOON + 7200, NOON + 120)
+    assert t.here and t.off_gate == NOON + 240
+
+
+def test_a_train_that_left_the_board_does_not_come_back_later(store):
+    store.save_history("1", {"delay": 60, "on_time": None, "past": [[60, 60], [0, 60]], "south": True}, NOON)
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "12:10", "12:11", ["wed"])]}))
+    store.save_board(parse_board({"trains": [board_item("1", "2026-12-23T12:11:00+05:30", 0, "not-started")]}), NOON)
+    store.set("board_at", NOON + 1200)
+    assert store.trains(NOON + 1200, NOON + 7200, NOON + 1200) == []
+
+
+def test_a_fresh_board_decides_which_timetable_trains_run(store):
+    store.save_timetable(parse_timetable({"trains": [
+        timetable_item("1", "13:00", "13:01", ["wed"]), timetable_item("2", "19:50", "19:51", ["wed"])]}))
+    store.set("board_at", NOON)
+    assert [t.number for t in store.trains(NOON, NOON + 30000, NOON)] == ["2"]  # beyond what the board lists
+    assert [t.number for t in store.trains(NOON, NOON + 30000, NOON + 901)] == ["1", "2"]  # an old board decides nothing
+
+
+def test_a_freak_average_stays_out_after_live_sightings(store):
+    store.save_timetable(parse_timetable({"trains": [timetable_item("1", "13:00", "13:01", ["wed"])]}))
+    store.save_history("1", {"delay": 316, "on_time": None, "past": [[60, 300], [0, 316]], "south": True}, NOON)
+    for d in range(18, 23):
+        store.save_board(parse_board({"trains": [board_item("1", f"2026-12-{d}T13:11:00+05:30", 10)]}), NOON - (23 - d) * 86400)
+    (t,) = store.trains(NOON, NOON + 7200, NOON)
+    assert t.usual_delay_min == 10 and t.arr == NOON + 4200
+
+
+def test_one_odd_train_does_not_lose_the_board_and_an_empty_timetable_is_refused():
+    good = board_item("1", "2026-12-23T13:00:00+05:30")
+    assert len(parse_board({"trains": [{"train": {"number": "2"}, "live": None}, good]})) == 1
+    with pytest.raises(ValueError):
+        parse_timetable({"trains": []})
 
 
 def test_unscheduled_counts_days_not_reports(store):
@@ -137,7 +187,8 @@ def halt(code, day, arr, dep, delay):
 
 def test_history_of_a_passing_train_comes_from_the_stops_around_it():
     data = {"summary": {"punctualityPercentage": 25}, "route": [
-        halt("A", 1, "22:00", "22:05", 90), halt("B", 1, "23:50", "23:55", 10), halt("C", 2, "00:30", "00:35", 20)]}
+        halt("A", 1, "22:00", "22:05", 90), halt("B", 1, "23:50", "23:55", 10), halt("C", 2, "00:30", "00:35", 20),
+        halt("D", 2, "01:00", "01:05", None)]}
     h = parse_history(data, "BMO", 2, "00:10")
     assert (h["delay"], h["on_time"], h["south"]) == (15, 25, None)
     assert h["past"] == [[125, 90], [20, 10], [0, 15]]
@@ -231,13 +282,13 @@ def test_each_train_is_compared_with_its_own_normal():
 
 
 def test_a_weekday_is_called_worse_only_if_its_days_agree():
-    normal = [past(str(n), d, 0) for n in range(10) for d in range(28) if d % 7]
-    steady = [past(str(n), d, 60 if n < 6 + d // 14 else 0) for n in range(10) for d in (0, 7, 14, 21)]
-    one_bad_day = [past(str(n), d, 60 if d == 0 else 0) for n in range(10) for d in (0, 7, 14, 21)]
+    normal = [past(str(n), d, 0) for n in range(10) for d in range(56) if d % 7]
+    steady = [past(str(n), d, 60 if n < 6 + d // 28 else 0) for n in range(10) for d in range(0, 56, 7)]
+    one_bad_day = [past(str(n), d, 60 if d == 49 else 0) for n in range(10) for d in range(0, 56, 7)]
     assert patterns(normal + steady, {}, {})["weekday"][2]["clear"] == 1
     p = patterns(normal + one_bad_day, {}, {})
     assert p["weekday"][2]["late"] == 10 and p["weekday"][2]["clear"] == 0
-    assert (p["days"][-1]["late"], p["days"][-1]["n"]) == (10, 10)
+    assert [(d["late"], d["n"]) for d in p["days"] if d["late"]] == [(10, 10)]
 
 
 def test_weather_is_asked_for_only_where_it_is_missing(store):

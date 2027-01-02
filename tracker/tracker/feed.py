@@ -1,10 +1,12 @@
 """RailRadar client. https://railradar.in/docs"""
 
+import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
 
+log = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 BASE = "https://api.railradar.in/v1"
 # The stops just north of Bolarum on each line. A train that comes from one of these is southbound.
@@ -15,15 +17,21 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 class RailRadar:
     def __init__(self, keys: list[str], client: httpx.AsyncClient | None = None):
-        self.client = client or httpx.AsyncClient(timeout=15)
-        self.keys = list(keys)  # the first one is in use
+        self.client = client or httpx.AsyncClient(timeout=8)
+        self.keys = keys
+        self.expect = [0] * len(keys)  # requests each key should have left
+        self.left: list[int | None] = [None] * len(keys)  # the same as RailRadar says with each answer. None: not heard yet
 
     async def _get(self, path: str, **params) -> dict:
-        for _ in self.keys:
-            r = await self.client.get(BASE + path, params=params, headers={"Authorization": f"Bearer {self.keys[0]}"})
-            if r.status_code not in (401, 429):
+        # The key with the most left goes first. Another one is tried only if that is refused or over its limit.
+        for i in sorted(range(len(self.keys)), key=lambda i: -(self.expect[i] if self.left[i] is None else self.left[i])):
+            r = await self.client.get(BASE + path, params=params, headers={"Authorization": f"Bearer {self.keys[i]}"})
+            if "x-ratelimit-remaining-month" in r.headers:
+                self.left[i] = int(r.headers["x-ratelimit-remaining-month"])
+            elif r.status_code in (401, 403):
+                self.left[i] = 0
+            if r.status_code not in (401, 403, 429):
                 break
-            self.keys.append(self.keys.pop(0))  # refused or over its limit: use the next key from now on
         r.raise_for_status()
         return r.json()["data"]
 
@@ -49,7 +57,7 @@ class RailRadar:
         try:
             data = await self._get(f"/trains/{number}/live", date=date)
         except httpx.HTTPStatusError as e:
-            if e.response.status_code not in (403, 404, 422):
+            if e.response.status_code not in (404, 422):
                 raise
             data = {"route": []}
         return parse_past_run(data, station)
@@ -72,48 +80,61 @@ def parse_timetable(data: dict) -> list[dict]:
             "destination": (train.get("destination") or {}).get("name"),
             "halt": stop.get("stopType") != "pass-through", "day": shift + 1,
         })
+    if not rows:
+        raise ValueError("empty timetable")  # saving it would delete the one we have
     return rows
 
 
 def parse_board(data: dict) -> list[dict]:
-    if not data["trains"]:
-        # Ten hours at Bolarum are never without trains. Taken as real, this would show "No train due".
-        raise ValueError("empty board")
     rows = []
     for item in data["trains"]:
-        train, live = item["train"], item["live"]
-        arr = live.get("expectedArrivalTime") or live.get("expectedDepartureTime")
-        # After a train leaves, the expected times stay as they were and departedAt is the real one.
-        dep = live.get("departedAt") or live.get("expectedDepartureTime") or live.get("expectedArrivalTime")
-        if not arr:
+        try:
+            row = _board_row(item)
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            log.warning("train skipped: %r", e)  # one odd train must not lose the others
             continue
-        kind, delay = live["type"], live.get("delayMinutes") or 0
-        arr_ts, dep_ts = _ts(arr), _ts(dep)
-        rows.append({
-            "number": train["number"], "name": train["name"],
-            "sched": dep_ts - delay * 60, "arr": arr_ts, "dep": dep_ts, "delay_min": delay,
-            # "not-started" and "scheduled" trains have no live position yet. A delay of 0 there means unknown.
-            "live": kind not in ("not-started", "scheduled", "cancelled"), "cancelled": kind == "cancelled",
-            "left": bool(live.get("departedAt")), "here": kind in ("at-station", "departed"),
-        })
+        if row:
+            rows.append(row)
+    if not rows:
+        # Ten hours at Bolarum are never without trains. Taken as real, this would show "No train due".
+        raise ValueError("empty board")
     return rows
+
+
+def _board_row(item: dict) -> dict | None:
+    train, live = item["train"], item["live"]
+    arr = live.get("expectedArrivalTime") or live.get("expectedDepartureTime")
+    # After a train leaves, the expected times stay as they were and departedAt is the real one.
+    dep = live.get("departedAt") or live.get("expectedDepartureTime") or live.get("expectedArrivalTime")
+    if not arr:
+        return None
+    kind, delay = live["type"], live.get("delayMinutes") or 0
+    arr_ts, dep_ts = _ts(arr), _ts(dep)
+    return {
+        "number": train["number"], "name": train["name"],
+        "sched": dep_ts - delay * 60, "arr": arr_ts, "dep": dep_ts, "delay_min": delay,
+        # "not-started" and "scheduled" trains have no live position yet. A delay of 0 there means unknown.
+        "live": kind not in ("not-started", "scheduled", "cancelled"), "cancelled": kind == "cancelled",
+        "left": bool(live.get("departedAt")), "here": kind in ("at-station", "departed"),
+    }
 
 
 def parse_history(data: dict, station: str, day: int, dep: str) -> dict:
     """The history lists only stops. For a train that passes, use the stops just before and after."""
     route = data["route"]
     here = _minutes(day, dep)
-    delays = [s["departureDelayMinutes"] for s in route if s["stationCode"] == station]
+    known = [s for s in route if None not in (s.get("arrivalDelayMinutes"), s.get("departureDelayMinutes"))]
+    delays = [s["departureDelayMinutes"] for s in known if s["stationCode"] == station]
     if not delays:
-        before = [s for s in route if s.get("scheduledDeparture")
+        before = [s for s in known if s.get("scheduledDeparture")
                   and _minutes(s["day"], s["scheduledDeparture"]) <= here]
-        after = [s for s in route if s.get("scheduledArrival") and _minutes(s["day"], s["scheduledArrival"]) >= here]
+        after = [s for s in known if s.get("scheduledArrival") and _minutes(s["day"], s["scheduledArrival"]) >= here]
         delays = [s["departureDelayMinutes"] for s in before[-1:]] + [s["arrivalDelayMinutes"] for s in after[:1]]
     # Many local trains have no recorded departures, which count as 0 late, so use arrivals after the first station.
     points = [(_minutes(s["day"], s["scheduledDeparture"]), s["departureDelayMinutes"])
-              for s in route[:1] if s.get("scheduledDeparture")]
+              for s in known if s is route[0] and s.get("scheduledDeparture")]
     points += [(_minutes(s["day"], s["scheduledArrival"]), s["arrivalDelayMinutes"])
-               for s in route[1:] if s.get("scheduledArrival")]
+               for s in known if s is not route[0] and s.get("scheduledArrival")]
     past = [[here - at, delay] for at, delay in points if at <= here]
     if past and station not in [s["stationCode"] for s in route]:  # passes: between the stops around it
         late = next(([at - here, delay] for at, delay in points if at > here), None)
