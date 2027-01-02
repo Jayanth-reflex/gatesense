@@ -326,6 +326,21 @@ def test_a_used_up_key_is_noticed_again_while_the_other_works(url, store):
     assert "empty board" in store.get("last_failure")
 
 
+def test_a_new_key_is_used_while_the_others_are_used_up(url, store):
+    used = []
+
+    def answer(request):
+        used.append(request.headers["authorization"][-1])
+        return httpx.Response(200, json={"data": {"trains": []}}, headers={"X-RateLimit-Remaining-Month": "499"})
+    now = main.now_s()
+    for i in range(2):
+        store.set(f"key{i}", '{"left": 0, "base": 0, "since": %d, "at": %d}' % (now, now))
+    store.set("tried_at", now - main.FEED_INTERVAL_S)
+    feed = RailRadar(["a", "b", "c"], httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    asyncio.run(main.App(url, feed).refresh())
+    assert set(used) == {"c"} and json.loads(store.get("key2"))["left"] == 499
+
+
 def test_a_refused_key_is_swapped_at_once_and_stays_swapped():
     used, spent = [], {"a"}
     left = {"a": 90, "b": 80}

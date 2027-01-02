@@ -24,7 +24,7 @@ says "We can't tell" and shows no live trains. It never falls back to made-up da
 |---|---|---|
 | `POSTGRES_URL` | none, required | Postgres database. Tables are made on first start |
 | `RAILRADAR_KEY` | none | Train feed key |
-| `RAILRADAR_KEY_2` | none | Second train feed key, used as soon as the first is refused or over its limit, and the other way round |
+| `RAILRADAR_KEY_2`, `RAILRADAR_KEY_3` | none | More train feed keys. The one with the most requests left goes first, the next one is used as soon as it is refused or over its limit |
 | `FEED_INTERVAL_S` | 300, or 600 on Vercel | Shortest gap between feed requests. 300 while over 50 of the requests released so far are unused |
 | `STATION` | BMO | Station code |
 | `DATA_DIR` | data | Push key. Back this up: losing it ends every alert subscription |
