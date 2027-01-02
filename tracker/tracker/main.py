@@ -1,7 +1,6 @@
 """Web server. Run with: uvicorn tracker.main:app"""
 
 import asyncio
-import calendar
 import hashlib
 import json
 import logging
@@ -17,12 +16,13 @@ from typing import Literal
 import httpx
 import psycopg
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import alerts, gate, record
 from .feed import IST, RailRadar
-from .store import Store, connect
+from .store import FRESH_S, Store, connect
 
 log = logging.getLogger(__name__)
 STATION = os.environ.get("STATION", "BMO")
@@ -30,20 +30,25 @@ DATA = Path(os.environ.get("DATA_DIR", "data"))
 HOSTED = "VERCEL" in os.environ  # no disk, and nothing runs between requests
 FEED_INTERVAL_S = int(os.environ.get("FEED_INTERVAL_S", "600" if HOSTED else "300"))
 KEYS = [os.environ[k] for k in ("RAILRADAR_KEY", "RAILRADAR_KEY_2") if os.environ.get(k)]
-FEED_MONTHLY_LIMIT = int(os.environ.get("FEED_MONTHLY_LIMIT", "500")) * max(1, len(KEYS))
+KEY_REQUESTS = 500  # a month for a free key. Used only until RailRadar tells
 CONTACT = os.environ.get("PUSH_CONTACT", "mailto:admin@example.com")
 REPORT_EVERY_S = 60
+MAX_SUBSCRIPTIONS = 500
 TIMETABLE_DAYS = 7
 HISTORY_DAYS = 90  # the average hardly moves, and each train costs a request
 HISTORY_RESERVE = 30  # past data uses only requests the live board can spare
 FAST_INTERVAL_S = 300  # when more than FAST_RESERVE requests are left
 FAST_RESERVE = 50
+PROBE_S = 3600  # with every key used up, ask this often whether a new month has begun
+RECHECK_S = 6 * 3600  # and this often for one used up key, while another still works
+RETRY_S = 180  # after the first failure
 SEED = Path(__file__).parent / "seed.json"  # boards of 2026-12-26 and 27, and past averages
 SEED_VERSION = "2"  # 2 added how the delay builds up along each route
 AHEAD_S = 8 * 3600
 CHANCE_MIN = 60
 RECORD_FROM_S, RECORD_TO_S = 27 * 86400, 26 * 3600  # RailRadar keeps 30 days. By 26 hours a run is over
-RECORD_RESERVE = 20  # requests kept for visitors. What they do not use goes to the recording
+RECORD_RESERVE = 52  # requests kept for visitors: the day just begun and 20 more. The rest goes to the recording
+RECORD_FAILURES = 3  # in a row, then stop for the day
 RECORD_MAX = 25 * len(KEYS)  # RailRadar allows each key 30 a minute
 
 
@@ -59,59 +64,53 @@ def started(report: dict) -> str:
 class App:
     def __init__(self, url: str, feed: RailRadar | None):
         self.url, self.feed = url, feed
-        self.lock = asyncio.Lock()
+        self.failures: list[str] = []
 
     async def refresh(self) -> None:
         """Fetch trains if due. Called only when someone is looking or has alerts on, to save requests."""
         if not self.feed:
             return
-        async with self.lock:
-            now = now_s()
-            with connect(self.url) as store:
-                left = self._requests_left(store, now)
-                gap = min(FEED_INTERVAL_S, FAST_INTERVAL_S) if left > FAST_RESERVE else FEED_INTERVAL_S
-                if now - int(store.get("tried_at")) < gap:
-                    return
-                old = now - int(store.get("timetable_at")) > TIMETABLE_DAYS * 86400 or not store.all_trains()
-                report = store.report_due(now)
-                train = None if report else store.history_due(now - HISTORY_DAYS * 86400)
-                run = store.past_run(report["number"], started(report)) if report else None
-            timetable = board = past = None
-            used = 0
-            try:
-                if old and used < left:
-                    used += 1
-                    timetable = await self.feed.timetable(STATION)
-                if used < left:
-                    used += 1
-                    board = await self.feed.board(STATION)
-                if train and left - used > HISTORY_RESERVE:
-                    used += 1
-                    past = await self.feed.history(train, STATION)
-                if report and not run and left - used > HISTORY_RESERVE:
-                    used += 1
-                    run = {"number": report["number"], "started": started(report), "sched": report["sched"]}
-                    run |= await self.feed.past_run(run["number"], run["started"], STATION)
-            except (httpx.HTTPError, KeyError, ValueError) as e:
-                log.warning("train feed failed: %r", e)
-            if not used:
+        now = now_s()
+        with connect(self.url) as store, store.locked():
+            left, used_up = self._requests_left(store, now), self._used_up(store)
+            gap = PROBE_S if used_up else min(FEED_INTERVAL_S, FAST_INTERVAL_S) if left > FAST_RESERVE else FEED_INTERVAL_S
+            if now - int(store.get("tried_at")) < gap or (left < 1 and not used_up):
                 return
-            with connect(self.url) as store, store.locked():
-                self._seed(store)
-                store.set("tried_at", now)
-                key = self._month(now)
-                store.set(key, int(store.get(key)) + used)
-                if timetable is not None:
-                    store.save_timetable(timetable)
-                    store.set("timetable_at", now)
-                if board is not None:
-                    store.save_board(board, now)
-                    store.set("board_at", now)
-                if past is not None:
-                    store.save_history(train["number"], past, now)
-                if run and "stops" in run:
-                    store.save_past_run(run)
-                    store.check_report(report["id"], (run["arr"], run["dep"]) if run["arr"] and run["dep"] else None)
+            # Saved before asking, so no other server asks for the same and a failure cannot repeat at once.
+            store.set("tried_at", now)
+            self._load_left(store, now)
+            old = now - int(store.get("timetable_at")) > TIMETABLE_DAYS * 86400 or not store.has_timetable()
+            train = store.history_due(now - HISTORY_DAYS * 86400) if left - 2 > HISTORY_RESERVE else None
+        self.failures = []
+        board, timetable, past = await asyncio.gather(
+            self._ask(self.feed.board(STATION)),
+            self._ask(self.feed.timetable(STATION) if old and left > 1 else None),
+            self._ask(self.feed.history(train, STATION) if train else None))
+        with connect(self.url) as store, store.locked():
+            self._seed(store)
+            self._save_left(store, now)
+            if timetable:
+                store.save_timetable(timetable)
+                store.set("timetable_at", now)
+            elif old and store.has_timetable():
+                store.set("timetable_at", now - (TIMETABLE_DAYS - 1) * 86400)  # last week's will do. Ask again tomorrow
+            if board:
+                store.save_board(board, now)
+                store.set("board_at", now)
+            else:
+                store.set("last_failure", f"{datetime.fromtimestamp(now, IST):%Y-%m-%d %H:%M} {' | '.join(self.failures)}")
+            if not board and not used_up and now - int(store.get("board_at")) < FRESH_S:
+                store.set("tried_at", now - gap + RETRY_S)  # before the last good board gets too old
+            if past:
+                store.save_history(train["number"], past, now)
+
+    async def _ask(self, call):
+        """The answer, or None if there is no question or it failed. Whatever RailRadar sends, the page must go on."""
+        try:
+            return await call if call else None
+        except Exception as e:
+            log.warning("train feed failed: %r", e)
+            self.failures.append(repr(e)[:200])
 
     def _seed(self, store: Store) -> None:
         """Start with the past data collected before the tracker kept its own."""
@@ -137,16 +136,30 @@ class App:
                 if store.get("recorded_on") == today:
                     return
                 store.set("recorded_on", today)
-                left = self._requests_left(store, now)
-                n = min(RECORD_MAX, left - RECORD_RESERVE)
+                self._load_left(store, now)
+                n = max(0, min(RECORD_MAX, self._requests_left(store, now) - RECORD_RESERVE))
+                saved = store.past_runs(now - RECORD_FROM_S)
+                # Trains that people reported on come first: they show when the gate really moves.
+                reports = [r | {"started": started(r)} for r in store.reports_due(now)]
+                have = {(r["number"], r["started"]) for r in saved}
+                first = {(r["number"], r["started"]): {"number": r["number"], "started": r["started"], "sched": r["sched"]}
+                         for r in reports if (r["number"], r["started"]) not in have}
+                due = list(first.values())[:n]
                 runs = store.runs_between(now - RECORD_FROM_S, now - RECORD_TO_S)
-                due = record.choose(runs, store.past_runs(now - RECORD_FROM_S), n)
-                store.set(self._month(now), int(store.get(self._month(now))) + len(due))
-            try:
-                for run in due:
-                    store.save_past_run(run | await self.feed.past_run(run["number"], run["started"], STATION))
-            except (httpx.HTTPError, KeyError, ValueError) as e:
-                log.warning("recording stopped: %r", e)
+                taken = [r | {"delay_min": 0, "cancelled": False} for r in due]
+                due += record.choose(runs, saved + taken, n - len(due))
+            failed = 0
+            for run in due:
+                if past := await self._ask(self.feed.past_run(run["number"], run["started"], STATION)):
+                    store.save_past_run(run | past)
+                failed = 0 if past else failed + 1
+                if failed == RECORD_FAILURES:
+                    break
+            with store.locked():
+                self._save_left(store, now)
+                for r in reports:
+                    if run := store.past_run(r["number"], r["started"]):
+                        store.check_report(r["id"], (run["arr"], run["dep"]) if run["arr"] and run["dep"] else None)
             since = store.first_day_without_weather()
             yesterday = str(datetime.fromtimestamp(now, IST).date() - timedelta(days=1))
             if not since or since > yesterday:
@@ -157,14 +170,38 @@ class App:
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 log.warning("weather failed: %r", e)
 
-    def _month(self, now: int) -> str:
-        return "requests:" + datetime.fromtimestamp(now, IST).strftime("%Y-%m")
+    # RailRadar says with every answer how many requests a key has left. For each key, meta holds that number (left),
+    # when it said so (at), and how many it had (base) when its month began (since). The month does not begin on the 1st.
+    def _keys(self, store: Store, now: int) -> list[dict]:
+        new = {"left": KEY_REQUESTS, "base": KEY_REQUESTS, "since": now, "at": now}
+        return [json.loads(store.get(f"key{i}", "null")) or new for i in range(len(self.feed.left))]
+
+    def _load_left(self, store: Store, now: int) -> None:
+        # A used up key goes first now and then. Otherwise nobody would notice its new month while the other key works.
+        self.feed.expect = [key["left"] if key["left"] or now - key["at"] < RECHECK_S else math.inf
+                            for key in self._keys(store, now)]
+        self.feed.left = [None] * len(self.feed.left)
+
+    def _save_left(self, store: Store, now: int) -> None:
+        for i, (left, key) in enumerate(zip(self.feed.left, self._keys(store, now))):
+            if left is None:
+                continue
+            if left > key["left"] + 5 or store.get(f"key{i}", "") == "":  # a new month, or a new key
+                key = {"base": left, "since": now}
+            store.set(f"key{i}", json.dumps(key | {"left": left, "at": now}))
+
+    def _used_up(self, store: Store) -> bool:
+        return not any(key["left"] for key in self._keys(store, 0))
 
     def _requests_left(self, store: Store, now: int) -> int:
         """Requests are released day by day, so one busy day cannot use up the month."""
-        t = datetime.fromtimestamp(now, IST)
-        released = math.ceil(FEED_MONTHLY_LIMIT * t.day / calendar.monthrange(t.year, t.month)[1])
-        return released - int(store.get(self._month(now)))
+        total = 0
+        for key in self._keys(store, now):
+            if not key["left"]:
+                continue  # used up early, which must not hold back the other key
+            days = (datetime.fromtimestamp(now, IST).date() - datetime.fromtimestamp(key["since"], IST).date()).days + 1
+            total += math.ceil(key["base"] * min(days, 30) / 30) - (key["base"] - key["left"])
+        return total
 
     def closures(self, store: Store, now: int) -> list[gate.Closure]:
         return gate.forecast(self.trains(store, now), *store.timings())
@@ -193,8 +230,11 @@ async def lifespan(app: FastAPI):
         log.warning("RAILRADAR_KEY is not set: no train data, reports only")
     feed = RailRadar(KEYS) if KEYS else None
     core = app.state.core = App(os.environ["POSTGRES_URL"], feed)
-    with connect(core.url) as store:
-        store.create_tables()
+    try:
+        with connect(core.url) as store:
+            store.create_tables()
+    except psycopg.OperationalError as e:
+        log.warning("database failed: %s", e)  # the page still loads, and each request says 503 until it is back
     if HOSTED:
         app.state.push_key = None  # alerts need a server that keeps running
         yield
@@ -218,8 +258,12 @@ def database_down(request: Request, e: psycopg.OperationalError):
 
 @app.get("/api/state")
 async def state(response: Response):
+    await app.state.core.refresh()
+    return await run_in_threadpool(current, response)
+
+
+def current(response: Response) -> dict:
     core: App = app.state.core
-    await core.refresh()
     now = now_s()
     with connect(core.url) as store:
         around, timings = core.trains(store, now), store.timings()
@@ -235,7 +279,7 @@ async def state(response: Response):
     return {
         "now": now,
         "feed": {"ok": ok, "updated": updated},
-        "status": gate.status(now, reports, closures, ok),
+        "status": gate.status(now, reports, closures, ok, timings[0]),
         "closures": [{
             "shut": c.shut, "open": c.open, "live": c.live,
             "trains": [f"{t.number} {t.name}" for t in c.trains],
@@ -258,12 +302,12 @@ def insights(response: Response):
     with connect(app.state.core.url) as store:
         if store.has_timetable():
             response.headers["Cache-Control"] = "max-age=60"
-            response.headers["Vercel-CDN-Cache-Control"] = "max-age=600, stale-while-revalidate=3600"
+            response.headers["Vercel-CDN-Cache-Control"] = "max-age=3600, stale-while-revalidate=3600, stale-if-error=86400"
         timings = store.timings()
-        week = []
+        week, habits = [], store.habits()
         for day in range(7):
             start = int((today + timedelta(days=(day - today.weekday()) % 7)).timestamp())
-            trains = store.timetable_trains(start - 3600, start + 90000)
+            trains = store.timetable_trains(start - 3600, start + 90000, habits)
             week.append(gate.usual_day(gate.forecast(trains, *timings), start))
         return {
             "week": week, "unscheduled": store.unscheduled_by_hour(now), "trains": store.all_trains(),
@@ -296,6 +340,9 @@ def report(body: ReportIn, request: Request, response: Response):
         ip = hashlib.sha256((store.get("salt") + address).encode()).hexdigest()[:16]
         if any(r.device == device or r.ip == ip for r in store.reports_since(now - REPORT_EVERY_S + 1)):
             raise HTTPException(429)
+        side = gate.SHUT_KINDS if body.kind in gate.SHUT_KINDS else gate.OPEN_KINDS
+        if any(r.kind in side and (r.device == device or r.ip == ip) for r in store.reports_since(now - gate.REPORT_TTL_S)):
+            return  # already counted. Repeating it must not outvote other people
         judged = gate.judge(now, body.kind, core.closures(store, now))
         if not store.feed_ok(now):  # without train data nothing can be called unscheduled or scored
             judged = dict.fromkeys(judged)
@@ -325,6 +372,9 @@ def subscribe(s: SubscriptionIn):
     if not alerts.allowed_endpoint(s.endpoint):
         raise HTTPException(422)
     with connect(app.state.core.url) as store:
+        known = {x["endpoint"] for x in store.subscriptions()}
+        if s.endpoint not in known and len(known) >= MAX_SUBSCRIPTIONS:
+            raise HTTPException(503)
         store.subscribe({
             "endpoint": s.endpoint, "p256dh": s.keys.p256dh, "auth": s.keys.auth, "lang": s.lang,
             "days": s.days, "from_min": s.from_min, "to_min": s.to_min,

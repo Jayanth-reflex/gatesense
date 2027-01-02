@@ -152,7 +152,7 @@ def usual_day(closures: list[Closure], start: int) -> dict:
             "gaps": sorted(gaps, key=lambda g: g["from"])}
 
 
-def status(now: int, reports: list[Report], closures: list[Closure], feed_ok: bool) -> dict:
+def status(now: int, reports: list[Report], closures: list[Closure], feed_ok: bool, lead_s: int = LEAD_S) -> dict:
     """First match wins. Train times never produce 'open'."""
     recent = sorted((r for r in reports if 0 <= now - r.at <= REPORT_TTL_S), key=lambda r: r.at)
     current = next((c for c in closures if c.shut <= now < c.open), None)
@@ -160,8 +160,9 @@ def status(now: int, reports: list[Report], closures: list[Closure], feed_ok: bo
     if recent and recent[-1].kind in SHUT_KINDS:
         return _reported("shut", _run_at_end(recent, SHUT_KINDS))
     opens = _run_at_end(recent, OPEN_KINDS)
-    # Two different people, and no closure has begun since the last of them.
-    if _people(opens) >= 2 and not (current and current.shut > opens[-1].at):
+    # Two different people, and no train has shut the gate since the last of them.
+    begun = [s for s in (t.arr - lead_s for t in current.trains) if s <= now] if current else []
+    if _people(opens) >= 2 and not (begun and max(begun) > opens[-1].at):
         return _reported("open", opens)
     if current:
         return {"state": "likely_shut"}

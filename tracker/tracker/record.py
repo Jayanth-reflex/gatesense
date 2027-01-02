@@ -30,7 +30,7 @@ OLD_DATA = 2025  # runs before this year are from another timetable, so they are
 OWN_RUNS = 5  # with fewer runs of its own, a train is compared with RailRadar's average
 DAY_RUNS = 5  # a day with fewer runs says little
 EMPTY_RUNS = 2  # RailRadar has no times for some special trains. After this many empty answers, stop asking
-CLEAR_DAYS, CLEAR_Z = 4, 3
+CLEAR_DAYS, CLEAR_Z = 8, 4  # with 4 and 3, one in five tests on random data called a weekday worse
 
 
 def choose(runs: list[dict], saved: list[dict], n: int) -> list[dict]:

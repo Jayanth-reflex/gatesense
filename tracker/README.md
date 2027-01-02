@@ -26,7 +26,6 @@ says "We can't tell" and shows no live trains. It never falls back to made-up da
 | `RAILRADAR_KEY` | none | Train feed key |
 | `RAILRADAR_KEY_2` | none | Second train feed key, used as soon as the first is refused or over its limit, and the other way round |
 | `FEED_INTERVAL_S` | 300, or 600 on Vercel | Shortest gap between feed requests. 300 while over 50 of the requests released so far are unused |
-| `FEED_MONTHLY_LIMIT` | 500 | Requests allowed per month for each key. 500 is the free plan; set 30000 for the ₹999 plan |
 | `STATION` | BMO | Station code |
 | `DATA_DIR` | data | Push key. Back this up: losing it ends every alert subscription |
 | `PUSH_CONTACT` | mailto:admin@example.com | Contact sent to push services. Set your own |
@@ -45,10 +44,13 @@ visitor picks. The browser remembers the language, the theme and the chosen time
 The layout follows Vercel's [Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines).
 
 The feed is called only while someone has the page open or has alerts on.
-Requests are released day by day (about 16 a day for each free key, unused ones
-carry over within the month), so one busy day cannot use up the month. When they
-run out the page says "We can't tell" until the next day. The timetable is read once
-a week.
+RailRadar says with every answer how many requests a key has left, and the tracker goes by
+that, also after a change of plan. Requests are released day by day (about 16 a day for each
+free key, unused ones carry over within its month), so one busy day cannot use up the month.
+When they run out the page says "We can't tell" until the next day. A key's month does not
+begin on the 1st: on 2 January 2027 both keys were used up, mostly by requests of December. With every
+key used up, the tracker asks once an hour whether a new month has begun. The reason of the last
+failure is in the table `meta`, under `last_failure`. The timetable is read once a week.
 
 Run one worker only. Browser alerts need HTTPS (or localhost).
 
@@ -62,7 +64,7 @@ and `RAILRADAR_KEY` for Production.
 - Supabase pauses a free database after about a week without use. A daily request, set in
   `vercel.json`, is there to prevent that. If it is paused anyway, restore it in Supabase.
 - Only the server can read the tables. Supabase's public web API is shut out of them.
-- Vercel keeps a copy of each answer for 15 seconds (10 minutes for the analytics), so
+- Vercel keeps a copy of each answer for 15 seconds (1 hour for the analytics), so
   many visitors at once cost about the same as one.
 - Browser alerts are off and hidden: nothing runs there between visits.
 - To change the RailRadar key: Project Settings, Environment Variables, edit
@@ -98,7 +100,8 @@ arrives, a southbound one only when it leaves, so the two shut it for different 
 
 RailRadar forgets a run after 30 days, so once a day (02:00 IST, `/api/record`) the tracker saves
 real past runs in `past_runs`, one request each. It uses the requests visitors did not need, at
-most 25 a day for each key, and keeps 20 back. It picks days with the fewest runs first, then trains with the
+most 25 a day for each key, and keeps 52 back: one day's release and 20 more. Trains that people
+reported on come first. After three failures in a row it stops for the day. It picks days with the fewest runs first, then trains with the
 fewest, so missed days fill up by themselves. Trains that pass without stopping get the average
 delay of the stops on either side. Rain comes from [Open-Meteo](https://open-meteo.com/) (`days`), holidays
 from the list in `record.py`, which needs the next year added each December.
@@ -109,12 +112,14 @@ data a delay of 0 may also mean that none was recorded.
 
 The Questions page shows how often trains were over 15 minutes later than their own normal, by
 weekday, holiday, rain and day. It calls a difference real only if it holds from day to day, on at
-least 4 days with 5 or more runs.
+least 8 days with 5 or more runs.
 
 ## Fewer RailRadar requests
 
 - One station board covers every train of the next 8 hours. Its answer is saved and shared by all visitors.
-- A run looked up for a report is also saved as a past run, and a saved run is never asked for again.
+- Servers agree in the database on who asks, before asking, so the same answer is never paid for twice.
+- The page asks only on the two views that show live trains, and stops after 30 minutes without a touch.
+- Reports are checked by the daily recording, and a saved run is never asked for again.
 - Past averages are renewed every 90 days instead of 30.
 - RailRadar has no request that returns several past runs at once.
 
@@ -144,8 +149,9 @@ These tables, the stop lengths and the figures below come from the real station 
 
 - When the gate itself moves. The figures above are about trains. The starting guesses: shut
   3 minutes before a train arrives, open 1 minute after it is off the gate. For each "it just
-  shut" or "it just opened" report, the tracker looks up when that train really came, with a
-  spare request. The guess counts as five reports, so it gives way as reports come in.
+  shut" or "it just opened" report, the daily recording looks up when that train really came.
+  Reports of one train count as one. The guess counts as five, so it gives way as reports come in.
+- People who share one mobile address count as one person, so two of them cannot confirm "open".
 - Trains that pass without stopping have no recorded time at Bolarum, so they could not be checked.
 - The Telugu and Hindi text needs a check by a native reader.
 - Goods trains are not in any feed. Only reports show them until a camera is added.

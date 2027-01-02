@@ -102,3 +102,11 @@ def test_chance_is_certain_for_a_train_that_is_here_and_spread_out_for_one_far_a
     assert 0 < chance_shut(T + 5400, T, [far]) < 0.5
     assert chance_shut(T + 5400, T, [far, far]) > chance_shut(T + 5400, T, [far])
     assert chance_shut(T, T, []) == 0
+
+
+def test_open_reports_end_when_the_next_train_of_a_joined_closure_comes():
+    closures = forecast([train(T - 300), train(T + 60, number="2")])
+    assert len(closures) == 1
+    opens = [rep(200, "open"), rep(190, "open", "b")]
+    assert status(T - 125, opens, closures, True)["state"] == "open"
+    assert status(T, opens, closures, True)["state"] == "likely_shut"

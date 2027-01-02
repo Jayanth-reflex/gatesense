@@ -1,4 +1,5 @@
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
@@ -7,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tracker import main, record
-from tracker.feed import IST, RailRadar
+from tracker.feed import IST, RailRadar, parse_board
 
 
 class FakeFeed:
@@ -15,6 +16,8 @@ class FakeFeed:
 
     def __init__(self):
         self.calls = 0
+        self.left = [None]
+        self.says = None  # requests left, by RailRadar
 
     async def timetable(self, station):
         self.calls += 1
@@ -24,6 +27,7 @@ class FakeFeed:
 
     async def board(self, station):
         self.calls += 1
+        self.left = [self.says]
         now = main.now_s()
         return [{"number": "1", "name": "Here", "sched": now, "arr": now, "dep": now + 60,
                  "delay_min": 0, "live": True, "cancelled": False, "left": False, "here": True}]
@@ -63,11 +67,20 @@ def test_feed_drives_status_and_is_not_called_again_too_soon(client):
     assert feed.calls == 2
 
 
-def test_monthly_limit_stops_requests(client, monkeypatch):
-    monkeypatch.setattr(main, "FEED_MONTHLY_LIMIT", 1)
+def test_used_up_keys_are_asked_once_an_hour_until_a_new_month(client, store):
     feed = main.app.state.core.feed = FakeFeed()
+    feed.says = 0
     client.get("/api/state")
-    assert feed.calls == 1
+    client.get("/api/state")
+    asked = feed.calls
+    store.set("tried_at", main.now_s() - main.PROBE_S + 60)
+    client.get("/api/state")
+    assert feed.calls == asked
+    store.set("tried_at", main.now_s() - main.PROBE_S)
+    feed.says = 499
+    client.get("/api/state")
+    assert feed.calls == asked + 1
+    assert main.app.state.core._requests_left(store, main.now_s()) == 17
 
 
 def test_report_changes_status_and_is_rate_limited(client):
@@ -91,12 +104,19 @@ def test_insights_and_subscribe_validation(client):
 
 def test_requests_are_released_day_by_day(client, store):
     core = main.app.state.core
-    first = int(datetime(2026, 12, 1, 9, tzinfo=IST).timestamp())
+    core.feed = FakeFeed()
+    first = int(datetime(2026, 12, 20, 9, tzinfo=IST).timestamp())
+
+    def saved(left, now):
+        core.feed.left = left
+        core._save_left(store, now)
+        return core._requests_left(store, now)
     assert core._requests_left(store, first) == 17
-    store.set("requests:2026-12", 17)
-    assert core._requests_left(store, first) == 0
-    assert core._requests_left(store, first + 86400) == 16
-    assert core._requests_left(store, first + 30 * 86400) == 483
+    assert saved([500], first) == 17 and saved([483], first) == 0
+    assert core._requests_left(store, first + 86400) == 17 and core._requests_left(store, first + 40 * 86400) == 483
+    assert saved([499], first + 20 * 86400) == 17  # more than before: a new month began
+    core.feed.left = [499, 0]
+    assert saved([499, 0], first + 20 * 86400) == 17  # a key used up early does not hold back the other
 
 
 def test_past_averages_use_only_spare_requests(client, store, monkeypatch):
@@ -111,6 +131,91 @@ def test_past_averages_use_only_spare_requests(client, store, monkeypatch):
     client.get("/api/state")
     assert core.feed.calls == 4
     assert client.get("/api/insights").json()["trains"][0]["usual"] == 20
+
+
+def test_failed_or_odd_answers_cost_one_request_and_never_break_the_page(client, store):
+    feed = main.app.state.core.feed = FakeFeed()
+    for answer in (None, {"trains": [{"train": None, "live": None}]}, httpx.ReadTimeout("slow")):
+        async def board(station):
+            feed.calls += 1
+            if isinstance(answer, Exception):
+                raise answer
+            return parse_board(answer)
+        feed.board = board
+        store.set("tried_at", 0)
+        feed.calls = 0
+        assert [client.get("/api/state").status_code for _ in range(3)] == [200] * 3
+        assert feed.calls <= 2  # the board, and the timetable the first time
+
+
+def test_a_failed_timetable_does_not_stop_the_board(client, store):
+    feed = main.app.state.core.feed = FakeFeed()
+    client.get("/api/state")
+    feed.timetable = None  # calling it is an error
+    store.set("timetable_at", 0)
+    for tried in (1, 0):
+        store.set("tried_at", 0)
+        store.set("board_at", 0)
+        calls = feed.calls
+
+        async def timetable(station):
+            feed.calls += 1
+            raise httpx.ReadTimeout("slow")
+        feed.timetable = timetable
+        assert client.get("/api/state").json()["feed"]["ok"]
+        assert feed.calls - calls == 1 + tried  # last week's timetable will do until tomorrow
+
+
+def test_servers_at_the_same_time_ask_once(url, store):
+    feed = FakeFeed()
+    apps = [main.App(url, feed) for _ in range(4)]
+
+    async def go():
+        await asyncio.gather(*(a.refresh() for a in apps))
+    asyncio.run(go())
+    assert feed.calls == 2
+
+
+def test_recording_goes_on_after_a_failure_and_stops_after_three(client, store, monkeypatch):
+    core = main.app.state.core
+    core.feed = FakeFeed()
+    client.get("/api/state")
+    monkeypatch.setattr(core, "_requests_left", lambda store, now: 1000)
+    answers = [1, 0, 0, 1, 0, 0, 0, 1]
+
+    async def past_run(number, date, station):
+        core.feed.calls += 1
+        if not answers.pop(0):
+            raise httpx.ReadTimeout("slow")
+        return {"cancelled": False, "delay_min": 5, "arr": None, "dep": None, "stops": []}
+    core.feed.past_run = past_run
+
+    async def weather(client, start, end):
+        return []
+    monkeypatch.setattr(record, "weather", weather)
+    core.feed.client = None
+    client.get("/api/record")
+    assert answers == [1] and len(store.past_runs(0)) == 2
+
+
+def test_repeating_a_report_does_not_outvote_others(client, store):
+    now = main.now_s()
+    judged = dict.fromkeys(("error_s", "number", "sched", "live", "unscheduled"))
+    client.post("/api/report", json={"kind": "shut"})
+    store.db.execute("UPDATE reports SET at = at - 120")
+    for who in "xy":
+        store.add_report(main.gate.Report(now - 60, "open", who, who), judged)
+    assert client.get("/api/state").json()["status"]["state"] == "open"
+    assert client.post("/api/report", json={"kind": "just_shut"}).status_code == 204
+    assert client.get("/api/state").json()["status"]["state"] == "open"
+
+
+def test_the_page_loads_without_a_database(monkeypatch, tmp_path):
+    monkeypatch.setenv("POSTGRES_URL", "postgresql://localhost:1/none")
+    monkeypatch.setattr(main, "DATA", tmp_path)
+    monkeypatch.setattr(main, "KEYS", [])
+    with TestClient(main.app) as c:
+        assert c.get("/").status_code == 200 and c.get("/api/state").status_code == 503
 
 
 def test_seed_loads_once_and_never_replaces_newer_runs(client, store, monkeypatch):
@@ -149,7 +254,6 @@ def test_recording_runs_once_a_day_and_leaves_requests_for_visitors(client, stor
     client.get("/api/record")
     rows = store.db.execute("SELECT * FROM past_runs").fetchall()
     assert core.feed.calls == before + 5 and len(rows) == 5 and rows[0]["delay_min"] == 5
-    assert int(store.get(core._month(main.now_s()))) == before + 5
     assert store.db.execute("SELECT count(*) AS n FROM days").fetchone()["n"] == 1
     store.set("recorded_on", "")
     monkeypatch.setattr(core, "_requests_left", lambda store, now: main.RECORD_RESERVE)
@@ -174,38 +278,74 @@ def test_checking_a_report_keeps_the_run_and_never_asks_twice(client, store, mon
     core.feed = FakeFeed()
     monkeypatch.setattr(core, "_requests_left", lambda store, now: 100)
     client.get("/api/state")
-    monkeypatch.setattr(main, "HISTORY_RESERVE", 30)
-    sched = main.now_s() - 10800
+    sched = main.now_s() - 27 * 3600
     judged = {"error_s": 0, "number": "9", "sched": sched, "live": True, "unscheduled": False}
+    core.feed.client = None
+    monkeypatch.setattr(record, "choose", lambda runs, saved, n: [])
+
+    async def weather(client, start, end):
+        return []
+    monkeypatch.setattr(record, "weather", weather)
     calls = []
     for i in range(2):
         store.add_report(main.gate.Report(sched + i, "just_shut", "a", "a"), judged)
-        store.set("tried_at", 0)
+        store.set("recorded_on", "")
         before = core.feed.calls
-        client.get("/api/state")
+        client.get("/api/record")
         calls.append(core.feed.calls - before)
-    assert calls == [2, 1]  # the board and the run, then only the board
+    assert calls == [1, 0]
     assert store.db.execute("SELECT count(*) AS n FROM reports WHERE checked").fetchone()["n"] == 2
     assert len(store.past_runs(0)) == 1
 
 
-def test_a_refused_key_is_swapped_at_once_and_stays_swapped():
-    used, spent = [], {"a"}
+def test_a_used_up_key_is_noticed_again_while_the_other_works(url, store):
+    left, used = {"a": 300, "b": 0}, []
 
     def answer(request):
         key = request.headers["authorization"][-1]
         used.append(key)
-        return httpx.Response(429 if key in spent else 200, json={"data": {}})
+        ok = left[key] > 0
+        left[key] -= ok
+        return httpx.Response(200 if ok else 429, json={"data": {"trains": []}},
+                              headers={"X-RateLimit-Remaining-Month": str(left[key])})
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    now = main.now_s()
+    store.set("key0", '{"left": 300, "base": 300, "since": %d, "at": %d}' % (now, now))
+    store.set("key1", '{"left": 0, "base": 0, "since": %d, "at": %d}' % (now, now))
+
+    def refresh():
+        used.clear()
+        store.set("tried_at", 0)
+        asyncio.run(main.App(url, RailRadar(["a", "b"], client)).refresh())
+        return set(used)
+    assert refresh() == {"a"}
+    store.set("key1", '{"left": 0, "base": 0, "since": %d, "at": %d}' % (now, now - main.RECHECK_S))
+    left["b"] = 500
+    assert "b" in refresh()
+    assert json.loads(store.get("key1"))["base"] >= 498 and json.loads(store.get("key0"))["base"] == 300
+    assert "empty board" in store.get("last_failure")
+
+
+def test_a_refused_key_is_swapped_at_once_and_stays_swapped():
+    used, spent = [], {"a"}
+    left = {"a": 90, "b": 80}
+
+    def answer(request):
+        key = request.headers["authorization"][-1]
+        used.append(key)
+        return httpx.Response(429 if key in spent else 200, json={"data": {}},
+                              headers={"X-RateLimit-Remaining-Month": str(0 if key in spent else left[key])})
     feed = RailRadar(["a", "b"], httpx.AsyncClient(transport=httpx.MockTransport(answer)))
 
     async def calls():
         await feed._get("/x")
         await feed._get("/x")
         assert used == ["a", "b", "b"]
+        assert feed.left == [0, 80]
         spent.add("b")
         spent.remove("a")
         await feed._get("/x")
-        assert used[3:] == ["b", "a"]
+        assert used[3:] == ["b", "a"] and feed.left == [90, 0]
         spent.add("a")
         with pytest.raises(httpx.HTTPStatusError):  # both used up: one try each
             await feed._get("/x")
